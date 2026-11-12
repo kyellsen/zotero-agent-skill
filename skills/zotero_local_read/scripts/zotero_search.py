@@ -35,9 +35,18 @@ from pathlib import Path
 ZOTERO_PORT = 23119
 ZOTERO_HOST = "localhost"
 
-# SQLite schema constants (Zotero 7.x)
-ITEM_TYPE_ATTACHMENT = 1
-ITEM_TYPE_NOTE = 14
+# Item types that are not library entries. Zotero renumbers itemTypeIDs
+# between versions (Zotero 10: annotation=1, attachment=3, note=28, and 14 is
+# "document"), so SQL matches them by name, never by ID.
+NON_ENTRY_TYPES = ("annotation", "attachment", "note")
+_NON_ENTRY_SQL = ", ".join(f"'{t}'" for t in NON_ENTRY_TYPES)
+# WHERE clause for items aliased ``i``: regular entries, not in the trash.
+LIBRARY_ENTRY_SQL = f"""
+    i.itemTypeID NOT IN (
+        SELECT itemTypeID FROM itemTypes WHERE typeName IN ({_NON_ENTRY_SQL})
+    )
+    AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
+"""
 
 # Disk-backed scratch for WAL snapshots (/tmp is often RAM); None = OS default
 SNAPSHOT_PARENT = Path("/var/tmp") if Path("/var/tmp").is_dir() else None
@@ -188,7 +197,7 @@ def search_api(
             results = []
             for item in items:
                 data = item.get("data", {})
-                if data.get("itemType") in ("attachment", "note"):
+                if data.get("itemType") in NON_ENTRY_TYPES:
                     continue
 
                 attachment_key = None
@@ -252,20 +261,18 @@ def search_sqlite(
         LEFT JOIN itemDataValues v ON id.valueID = v.valueID
         LEFT JOIN itemCreators ic ON i.itemID = ic.itemID
         LEFT JOIN creators c ON ic.creatorID = c.creatorID
-        WHERE i.itemTypeID NOT IN (?, ?)
+        WHERE {entry}
           AND (
             v.value LIKE ? OR
             c.lastName LIKE ? OR
             c.firstName LIKE ?
           )
         LIMIT ?
-        """
+        """.format(entry=LIBRARY_ENTRY_SQL)
         like_query = f"%{query}%"
         cursor.execute(
             sql,
             (
-                ITEM_TYPE_ATTACHMENT,
-                ITEM_TYPE_NOTE,
                 like_query,
                 like_query,
                 like_query,
@@ -894,8 +901,7 @@ def get_status(zotero_dir: Path, sqlite_path: Path) -> dict:
             conn = _connect_readonly(sqlite_path)
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT COUNT(*) FROM items WHERE itemTypeID NOT IN (?, ?)",
-                (ITEM_TYPE_ATTACHMENT, ITEM_TYPE_NOTE),
+                f"SELECT COUNT(*) FROM items i WHERE {LIBRARY_ENTRY_SQL}"
             )
             item_count = cursor.fetchone()[0]
             cursor.execute(
