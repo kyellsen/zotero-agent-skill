@@ -1,17 +1,22 @@
 ---
 name: zotero_local_write
 description: >-
-  Correct metadata for a single Zotero item via the Zotero Web API. Use when
-  the user asks to fix, update, or correct Zotero metadata (title, authors,
-  date, DOI, etc.). Requires ZOTERO_API_KEY and ZOTERO_LIBRARY_ID in ~/.env.
-  Always shows a diff and waits for explicit user approval before writing.
-  Trigger on: Zotero fix, metadata correction, update Zotero, fix title, fix
+  Correct metadata for a single Zotero item via the Zotero Web API, or create
+  one new item with its PDF through the running Zotero app. Use when the user
+  asks to fix, update, or correct Zotero metadata (title, authors, date, DOI,
+  etc.), or to add a source or a downloaded PDF to Zotero. Requires
+  ZOTERO_API_KEY and ZOTERO_LIBRARY_ID in ~/.env. Always shows a diff or a
+  plan and waits for explicit user approval before writing.
+  Trigger on: add to Zotero, in Zotero einpflegen, import PDF to Zotero, new Zotero item,
+  Zotero fix, metadata correction, update Zotero, fix title, fix
   author, fix DOI, zotero-fix.
 ---
 
 # Zotero Local Write
 
-Controlled metadata corrections for a single Zotero item via the Zotero Web API.
+Controlled writes to a Zotero library, one item at a time: metadata
+corrections through the Zotero Web API (`zotero_update.py`), and new items
+with their PDF through the running Zotero app (`zotero_create.py`).
 
 ## Prerequisites
 
@@ -45,13 +50,16 @@ agent's context.
 
 -   `SKILL.md` — This file
 -   `scripts/zotero_update.py` — CLI tool (read, update)
+-   `scripts/zotero_create.py` — CLI tool (target, check, create): a new item with its PDF
 -   `references/web-api-reference.md` — Zotero Web API field reference
 
 ## Core Rules
 
 -   🚨 **ONE item per invocation** — never batch-update multiple items.
 -   🚨 **NEVER use `delete_item()`** — only `update_item()` is permitted.
--   🚨 **NEVER modify attachments or files** — only metadata fields.
+-   🚨 **NEVER modify existing attachments or files.** `zotero_update.py`
+    changes metadata fields only; `zotero_create.py` adds one new PDF to the
+    one new item it creates, and nothing else.
 -   🚨 **ALWAYS show the diff and WAIT for explicit user approval** before
     writing.
 -   **No fabrication**: Never invent metadata values. Extract correct data from
@@ -134,7 +142,81 @@ uv run scripts/zotero_update.py update "P3XQNZ6V" --field DOI --value "10.1234/e
 
 ---
 
-## Mandatory Workflow
+## Creating a new item with its PDF
+
+The Local REST API is read-only, and a Web API upload never reaches a
+library whose files sync over WebDAV. `zotero_create.py` therefore writes
+through the connector endpoints of the running Zotero app, the same ones the
+browser extension uses: `/connector/saveItems` creates the item,
+`/connector/saveAttachment` stores the PDF as an imported file in
+`~/Zotero/storage`, and Zotero's own sync carries both. Zotero must be
+running (`zotero_local_read`'s `start` command opens it).
+
+The connector saves into the library or collection **selected in the Zotero
+window**. Collections named in the request are added afterwards through the
+Web API, once Zotero has synced the item; that needs the credentials above.
+
+### The request file
+
+One item per file, in the Zotero item JSON that `zotero_update.py read`
+prints. Server fields (`key`, `version`, dates, `citationKey`) are ignored;
+Better BibTeX makes the citation key.
+
+```json
+{
+  "item": {
+    "itemType": "report",
+    "title": "OGC SensorThings API 2.0",
+    "creators": [{"creatorType": "editor", "firstName": "Hylke", "lastName": "van der Schaaf"}],
+    "date": "2026-11-04",
+    "institution": "Open Geospatial Consortium",
+    "reportNumber": "OGC 23-019",
+    "reportType": "Implementation Standard",
+    "url": "https://docs.ogc.org/is/23-019/23-019.html",
+    "language": "en",
+    "tags": [{"tag": "standard"}, {"tag": "ogc"}],
+    "collections": ["HJMFGST7"]
+  },
+  "pdf": "~/Downloads/23-019.pdf",
+  "pdf_url": "https://docs.ogc.org/is/23-019/23-019.pdf"
+}
+```
+
+A creator without a first name, such as an organisation, is
+`{"creatorType": "author", "name": "Open Geospatial Consortium"}`.
+
+### Commands
+
+```bash
+uv run scripts/zotero_create.py target                        # where the connector saves
+uv run scripts/zotero_create.py check REQUEST.json            # validate, find duplicates
+uv run scripts/zotero_create.py create REQUEST.json           # dry run, same as check
+uv run scripts/zotero_create.py create REQUEST.json --apply   # write, after approval
+```
+
+`check` and the dry run print the save target, the item as it will be
+saved, the PDF with its size, and every library item with the same title or
+the same DOI, ISBN or report number. `--apply` refuses with exit code 2 when
+such a duplicate exists; `--allow-duplicate` overrides that only on the
+user's word. It prints the new item's key, whether the PDF was attached,
+and whether the collections were set.
+
+### Workflow for a new item
+
+1.  **Take the metadata from the document itself**, never from memory or a
+    search snippet: `pdftotext -l 3 FILE.pdf -` for the title page.
+2.  **Check the library's conventions** for the same kind of source: read a
+    sibling item with `zotero_update.py read` and follow its item type,
+    fields, tags and collection.
+3.  **Write the request file** in a scratch folder, not in the repository.
+4.  **Run `check`**, and show the user one table per item: every field, the
+    PDF, the target, the collections and any duplicate.
+5.  **STOP — wait for explicit approval.** One approval may cover a reviewed
+    list of items; each item still gets its own `create --apply` call.
+6.  **Apply, then verify** with `zotero_local_read`'s `get-metadata` on the
+    printed key: fields, the PDF attachment and the citation key.
+
+## Mandatory Workflow for corrections
 
 When correcting metadata, agents MUST follow this exact workflow:
 
