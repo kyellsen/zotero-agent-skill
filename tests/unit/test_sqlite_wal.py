@@ -22,6 +22,9 @@ NEW_ATTACHMENT_KEY = "NEWATT01"
 
 SCHEMA = """
 CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INT, key TEXT);
+CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+INSERT INTO itemTypes VALUES (2, 'book'), (3, 'attachment');
 CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
 CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT);
 CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT);
@@ -62,7 +65,7 @@ def zotero_dir(tmp_path: Path) -> Path:
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     _add_item(conn, 2, NEW_KEY, NEW_CITEKEY)
-    conn.execute("INSERT INTO items VALUES (3, 1, ?)", (NEW_ATTACHMENT_KEY,))
+    conn.execute("INSERT INTO items VALUES (3, 3, ?)", (NEW_ATTACHMENT_KEY,))
     conn.execute(
         "INSERT INTO itemAttachments VALUES (3, 2, 'application/pdf', '')"
     )
