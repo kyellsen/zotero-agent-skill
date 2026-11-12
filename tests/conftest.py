@@ -5,6 +5,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "skills" / "zotero_local_read" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "skills" / "zotero_local_write" / "scripts"))
 
 
 def pytest_configure(config):

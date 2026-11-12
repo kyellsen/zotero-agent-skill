@@ -8,7 +8,7 @@ with **Antigravity**, **Claude Code**, **Codex**, and **Cursor**.
 | Skill | Purpose | Access Level |
 |---|---|---|
 | `zotero_local_read` | Search, fulltext retrieval & metadata | Read-only (REST API + SQLite + filesystem) |
-| `zotero_local_write` | Metadata corrections | Read+Write (Web API via `pyzotero`) |
+| `zotero_local_write` | Metadata corrections; new items with their PDF | Read+Write (Web API via `pyzotero`; connector of the running Zotero app for new items) |
 
 ## Architecture
 
@@ -17,13 +17,16 @@ with **Antigravity**, **Claude Code**, **Codex**, and **Cursor**.
 │                   AI Agent                       │
 ├──────────────────┬──────────────────────────────┤
 │ zotero_local_read│ zotero_local_write           │
-│ (search, text,   │ (metadata correct)           │
+│ (search, text,   │ (metadata correct; create    │
+│                  │  item + PDF)                 │
 │  metadata, API   │                              │
 │  recipes)        │                              │
 ├──────────────────┼──────────────────────────────┤
 │ Local REST API   │ Zotero Web API               │
 │ :23119/api/      │ api.zotero.org (R/W)         │
 │ READ-ONLY        │ pyzotero + ZOTERO_API_KEY    │
+│                  │ Connector :23119/connector/  │
+│                  │ (create only, local files)   │
 ├──────────────────┴──────────────────────────────┤
 │            Zotero Desktop App                    │
 │            SQLite DB (fallback, read-only)       │
