@@ -90,3 +90,35 @@ def test_duplicates_match_by_title_or_identifier_but_not_by_attachment():
         ("AAAAAAAA", "same title"),
         ("BBBBBBBB", "same reportNumber"),
     ]
+
+
+@pytest.mark.unit
+def test_more_than_one_collection_is_refused(tmp_path):
+    with pytest.raises(zc.RequestError, match="one collection"):
+        zc.load_request(write(tmp_path, {"item": {**ITEM, "collections": ["AAAAAAAA", "BBBBBBBB"]}}))
+
+
+TARGETS = [
+    {"id": "L1", "name": "My Library", "level": 0},
+    {"id": "C10", "name": "Sensoren", "level": 1},
+    {"id": "C11", "name": "STA", "level": 2},
+    {"id": "C12", "name": "Baumkataster", "level": 1},
+    {"id": "C13", "name": "STA", "level": 2},
+]
+
+
+@pytest.mark.unit
+def test_collection_paths_follow_the_tree_order():
+    paths = zc.collection_paths(TARGETS)
+    assert paths["C11"] == ["My Library", "Sensoren", "STA"]
+    assert paths["C13"] == ["My Library", "Baumkataster", "STA"]
+    assert zc.tree_view_id(["My Library", "Sensoren", "STA"], paths) == "C11"
+
+
+@pytest.mark.unit
+def test_an_unknown_or_ambiguous_path_is_refused():
+    paths = zc.collection_paths(TARGETS + [{"id": "C14", "name": "STA", "level": 2}])
+    with pytest.raises(LookupError, match="2 collections"):
+        zc.tree_view_id(["My Library", "Baumkataster", "STA"], paths)
+    with pytest.raises(LookupError, match="0 collections"):
+        zc.tree_view_id(["My Library", "Missing"], paths)

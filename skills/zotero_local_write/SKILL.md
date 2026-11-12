@@ -153,8 +153,10 @@ browser extension uses: `/connector/saveItems` creates the item,
 running (`zotero_local_read`'s `start` command opens it).
 
 The connector saves into the library or collection **selected in the Zotero
-window**. Collections named in the request are added afterwards through the
-Web API, once Zotero has synced the item; that needs the credentials above.
+window**. A collection named in the request (one at most) is applied in the
+same save session through `/connector/updateSession`, as the browser
+extension's collection picker does, and Zotero then shows that collection
+in its window. Creating needs no Web API credential.
 
 ### The request file
 
@@ -198,8 +200,8 @@ uv run scripts/zotero_create.py create REQUEST.json --apply   # write, after app
 saved, the PDF with its size, and every library item with the same title or
 the same DOI, ISBN or report number. `--apply` refuses with exit code 2 when
 such a duplicate exists; `--allow-duplicate` overrides that only on the
-user's word. It prints the new item's key, whether the PDF was attached,
-and whether the collections were set.
+user's word. It prints the new item's key, the session id, whether the PDF was
+attached, and whether the collection was set.
 
 ### Workflow for a new item
 
