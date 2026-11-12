@@ -26,7 +26,7 @@ Read-only search, metadata, and fulltext retrieval from a local Zotero library.
 ## Structure of the Skill Folder
 
 -   `SKILL.md` — This file
--   `scripts/zotero_search.py` — CLI tool (search, get-text, get-metadata, status)
+-   `scripts/zotero_search.py` — CLI tool (search, get-text, get-metadata, status, start)
 -   `references/api-recipes.md` — Direct curl and sqlite3 recipes for advanced queries
 
 ## Core Rules
@@ -86,8 +86,10 @@ uv run scripts/zotero_search.py search "QUERY" [--limit N] [--fulltext] [--zoter
 -   `QUERY` (str, required) — Search term (author name, title fragment, year).
 -   `--limit N` (int, default 15) — Maximum number of results.
 -   `--fulltext` (flag) — Search inside PDF/document content instead of
-    title/creator/year. Requires Zotero running (REST API). Falls back to
-    title/creator/year via SQLite with a warning if Zotero is not running.
+    title/creator/year. Needs Zotero's Local API: if Zotero is closed, the
+    CLI starts it and waits up to 45 s (progress on stderr). Only if that
+    fails does it fall back to title/creator/year via SQLite, with a warning.
+-   `--no-start` (global flag, before the command) — Never start Zotero.
 -   `--zotero-dir PATH` (Path, optional) — Override Zotero data directory.
 
 **Output:** JSON array of matching items:
@@ -216,12 +218,31 @@ uv run scripts/zotero_search.py status [--zotero-dir PATH]
 ```json
 {
   "rest_api": true,
+  "zotero_running": true,
   "sqlite": true,
   "zotero_dir": "/home/user/Zotero",
   "item_count": 3600,
   "attachment_count": 4200
 }
 ```
+
+`zotero_running: true` with `rest_api: false` means the Local API is off in
+Zotero's settings (Settings → Advanced → "Allow other applications on this
+computer to communicate with Zotero"). Tell the user; do not work around it.
+
+---
+
+#### `start` — Start Zotero and wait for its Local API
+
+```bash
+uv run scripts/zotero_search.py start
+```
+
+Starts the Zotero desktop app if it is closed (detached — it keeps running)
+and waits up to 45 s for the Local API. Exit code 0 when the API answers,
+1 otherwise, with the reason on stderr. Run it before a series of queries
+that should see the live library; `search --fulltext` does it on its own.
+It cannot start Zotero without a graphical session (e.g. over SSH).
 
 ---
 
@@ -301,7 +322,9 @@ echo "=== $(basename "$PDF") ===" \
 | Situation | Behavior | Action |
 |---|---|---|
 | Zotero not running | Falls back to SQLite + filesystem | No action needed — automatic |
-| `--fulltext` without Zotero | Warning on stderr, falls back to title/creator search | Start Zotero for fulltext search |
+| `--fulltext` without Zotero | Starts Zotero and waits up to 45 s | No action needed — automatic |
+| Zotero cannot start (SSH, no launcher, timeout) | Warning on stderr, falls back to title/creator search | Say that content matches are missing |
+| Local API disabled in Zotero | `status` shows `zotero_running: true`, `rest_api: false` | Ask the user to enable it in Zotero's settings |
 | Citation key not found | Exit code 1, error on stderr | Verify key with `search` first |
 | Item added recently, missing offline | CLI copies `zotero.sqlite` + `-wal` to `/var/tmp` and reads the copy | No action needed — automatic |
 | No attachment found | Exit code 1, diagnostic on stderr | Use `get-metadata` to check attachments |
@@ -341,12 +364,14 @@ cat ~/Zotero/storage/ATTACHMENT_KEY/.zotero-ft-cache | head -500
 ## How It Works
 
 The CLI automatically detects whether the Zotero Local REST API is running
-and falls back to direct SQLite + filesystem access if not:
+and falls back to direct SQLite + filesystem access if not. Only the
+fulltext search has no offline equivalent, so only `search --fulltext` (and
+`start`) launch Zotero; every other command leaves a closed Zotero closed.
 
 | Method | Requires Zotero? | Speed | Scope |
 |---|---|---|---|
 | REST API search | ✅ Yes | Fast | Full Zotero search |
-| REST API fulltext search | ✅ Yes | Fast | PDF/document content |
+| REST API fulltext search | ✅ Yes (started if closed) | Fast | PDF/document content |
 | SQLite search | ❌ No | Fast | Title/creator/date only |
 | REST API fulltext retrieval | ✅ Yes | Fast | Pre-indexed content |
 | `.zotero-ft-cache` | ❌ No | Instant | Cached plaintext |

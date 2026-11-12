@@ -15,18 +15,24 @@ Usage:
     uv run zotero_search.py get-text "KEY" [--zotero-dir PATH]
     uv run zotero_search.py get-metadata "KEY" [--zotero-dir PATH]
     uv run zotero_search.py status [--zotero-dir PATH]
+    uv run zotero_search.py start
+
+``search --fulltext`` starts Zotero when it is closed (``--no-start`` opts
+out); every other command works offline.
 """
 
 import argparse
 import atexit
 import functools
 import json
+import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -47,6 +53,11 @@ LIBRARY_ENTRY_SQL = f"""
     )
     AND i.itemID NOT IN (SELECT itemID FROM deletedItems)
 """
+
+# Starting Zotero when the REST API is needed but down
+FLATPAK_APP_ID = "org.zotero.Zotero"
+START_TIMEOUT_S = 45
+START_POLL_S = 0.5
 
 # Disk-backed scratch for WAL snapshots (/tmp is often RAM); None = OS default
 SNAPSHOT_PARENT = Path("/var/tmp") if Path("/var/tmp").is_dir() else None
@@ -168,6 +179,122 @@ def is_api_running() -> bool:
             return response.status == 200
     except Exception:
         return False
+
+
+def is_zotero_running() -> bool:
+    """Checks whether the Zotero desktop app answers at all.
+
+    The connector endpoint answers even when the Local API is switched off,
+    so this tells "Zotero is closed" apart from "Local API disabled".
+
+    Returns:
+        True if Zotero's HTTP server responds, False otherwise.
+    """
+    try:
+        url = f"http://{ZOTERO_HOST}:{ZOTERO_PORT}/connector/ping"
+        with urllib.request.urlopen(url, timeout=1) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def zotero_launch_command() -> list[str] | None:
+    """Finds a command that starts the Zotero desktop app on this machine.
+
+    Returns:
+        The argv to start Zotero, or None if no launcher is found or there is
+        no graphical session to start it in.
+    """
+    if sys.platform.startswith("linux") and not (
+        os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
+    ):
+        return None  # e.g. over SSH: a GUI app cannot start here
+    for name in ("zotero", FLATPAK_APP_ID):
+        path = shutil.which(name)
+        if path:
+            return [path]
+    flatpak = shutil.which("flatpak")
+    if flatpak:
+        installed = subprocess.run(
+            [flatpak, "info", FLATPAK_APP_ID],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if installed.returncode == 0:
+            return [flatpak, "run", FLATPAK_APP_ID]
+    if sys.platform == "darwin" and Path("/Applications/Zotero.app").exists():
+        return ["open", "-a", "Zotero"]
+    return None
+
+
+def _print_local_api_off(prefix: str) -> None:
+    print(
+        f"{prefix}, but its Local API is off. Enable it in Zotero: "
+        "Settings → Advanced → 'Allow other applications on this computer "
+        "to communicate with Zotero'.",
+        file=sys.stderr,
+    )
+
+
+def ensure_api_running(timeout: float = START_TIMEOUT_S) -> bool:
+    """Starts Zotero if it is closed and waits until its Local API answers.
+
+    Zotero is started detached, so it keeps running after the CLI exits.
+    Every outcome is reported on stderr; nothing here raises.
+
+    Args:
+        timeout: Seconds to wait for the Local API after starting Zotero.
+
+    Returns:
+        True if the Local API is reachable, False otherwise.
+    """
+    if is_api_running():
+        return True
+    if is_zotero_running():
+        _print_local_api_off("Zotero runs")
+        return False
+
+    command = zotero_launch_command()
+    if not command:
+        print(
+            "Zotero is not running and cannot be started here (no launcher "
+            "or no graphical session).",
+            file=sys.stderr,
+        )
+        return False
+
+    print(
+        f"Zotero is not running — starting it: {' '.join(command)}",
+        file=sys.stderr,
+    )
+    try:
+        subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        print(f"Starting Zotero failed: {e}", file=sys.stderr)
+        return False
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(START_POLL_S)
+        if is_api_running():
+            print("Zotero is up.", file=sys.stderr)
+            return True
+    if is_zotero_running():
+        _print_local_api_off("Zotero started")
+    else:
+        print(
+            f"Zotero did not answer on port {ZOTERO_PORT} within "
+            f"{timeout:.0f} s.",
+            file=sys.stderr,
+        )
+    return False
 
 
 def search_api(
@@ -887,8 +1014,9 @@ def get_status(zotero_dir: Path, sqlite_path: Path) -> dict:
         sqlite_path: Path to the zotero.sqlite file.
 
     Returns:
-        Dict with rest_api, sqlite, zotero_dir, item_count,
-        attachment_count.
+        Dict with rest_api, zotero_running, sqlite, zotero_dir, item_count,
+        attachment_count. ``zotero_running`` true with ``rest_api`` false
+        means the Local API is switched off in Zotero's settings.
     """
     api_running = is_api_running()
     sqlite_exists = sqlite_path.exists()
@@ -914,6 +1042,7 @@ def get_status(zotero_dir: Path, sqlite_path: Path) -> dict:
 
     return {
         "rest_api": api_running,
+        "zotero_running": api_running or is_zotero_running(),
         "sqlite": sqlite_exists,
         "zotero_dir": str(zotero_dir),
         "item_count": item_count,
@@ -932,6 +1061,11 @@ def main() -> None:
         default=None,
         help="Path to Zotero data directory (default: ~/Zotero)",
     )
+    parser.add_argument(
+        "--no-start",
+        action="store_true",
+        help="Never start Zotero, not even for --fulltext",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # search command
@@ -947,7 +1081,10 @@ def main() -> None:
     sp_search.add_argument(
         "--fulltext",
         action="store_true",
-        help="Search inside PDF/fulltext content (qmode=everything)",
+        help=(
+            "Search inside PDF/fulltext content (qmode=everything); "
+            "starts Zotero if it is closed"
+        ),
     )
 
     # get-text command
@@ -975,6 +1112,12 @@ def main() -> None:
         "status", help="Check Zotero availability and library stats."
     )
 
+    # start command
+    subparsers.add_parser(
+        "start",
+        help="Start Zotero if it is closed and wait for its Local API.",
+    )
+
     args = parser.parse_args()
     zotero_dir = args.zotero_dir or _default_zotero_dir()
     sqlite_path = zotero_dir / "zotero.sqlite"
@@ -984,7 +1127,16 @@ def main() -> None:
         print(json.dumps(status, indent=2, ensure_ascii=False))
         return
 
-    api_active = is_api_running()
+    if args.command == "start":
+        sys.exit(0 if ensure_api_running() else 1)
+
+    # Only the fulltext search has no offline equivalent; everything else
+    # works from SQLite and the storage folder, so Zotero stays closed.
+    needs_api = args.command == "search" and args.fulltext
+    if needs_api and not args.no_start:
+        api_active = ensure_api_running()
+    else:
+        api_active = is_api_running()
 
     if args.command == "search":
         if api_active:
@@ -994,8 +1146,9 @@ def main() -> None:
         else:
             if args.fulltext:
                 print(
-                    "Warning: --fulltext requires Zotero running (REST API). "
-                    "Falling back to title/creator/year search via SQLite.",
+                    "Warning: --fulltext needs Zotero's Local API, which is "
+                    "not reachable. Falling back to title/creator/year "
+                    "search via SQLite — content matches are missing.",
                     file=sys.stderr,
                 )
             results = search_sqlite(args.query, sqlite_path, limit=args.limit)

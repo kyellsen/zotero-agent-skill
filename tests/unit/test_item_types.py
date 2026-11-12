@@ -78,6 +78,7 @@ def test_search_summary_points_to_the_pdf(sqlite_path: Path):
 @pytest.mark.unit
 def test_status_counts_only_library_entries(sqlite_path: Path, monkeypatch):
     monkeypatch.setattr(zs, "is_api_running", lambda: False)
+    monkeypatch.setattr(zs, "is_zotero_running", lambda: False)
 
     status = zs.get_status(sqlite_path.parent, sqlite_path)
 
