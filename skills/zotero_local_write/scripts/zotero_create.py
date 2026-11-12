@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pyzotero", "python-dotenv"]
+# dependencies = []
 # ///
 """Zotero Local Write — create one item with its PDF in the local library.
 
@@ -14,8 +14,10 @@ files to zotero.org or to WebDAV. A Web API upload would not reach a WebDAV
 library, which is why files never go through the Web API here.
 
 The connector saves into the collection selected in the Zotero window. A
-``collections`` list in the request is therefore applied afterwards through
-the Web API, once Zotero has synced the new item.
+collection named in the request is applied within the same save session
+through ``/connector/updateSession``, as the browser extension's collection
+picker does; Zotero then shows that collection in its window. No Web API
+call and no credential is needed.
 
 Usage:
     uv run zotero_create.py target
@@ -91,6 +93,8 @@ def load_request(path: Path) -> dict:
     collections = item.get("collections", [])
     if not all(isinstance(c, str) and len(c) == 8 for c in collections):
         raise RequestError("item.collections must be a list of 8-character keys")
+    if len(collections) > 1:
+        raise RequestError("item.collections may name one collection; add more by hand")
     if "pdf" in request:
         pdf = Path(request["pdf"]).expanduser().resolve()
         if not pdf.is_file():
@@ -170,6 +174,41 @@ def find_duplicates(item: dict, candidates: list[dict]) -> list[dict]:
     return hits
 
 
+def collection_paths(targets: list[dict]) -> dict[str, list[str]]:
+    """Maps each collection target of the connector to its path of names.
+
+    ``/connector/getSelectedCollection`` lists libraries (level 0) and their
+    collections in tree order with a level, but without collection keys.
+
+    Args:
+        targets: The ``targets`` list of that endpoint.
+
+    Returns:
+        ``{tree view id: [library, collection, ..., collection]}`` for every
+        collection (ids starting with ``C``).
+    """
+    stack: list[str] = []
+    paths: dict[str, list[str]] = {}
+    for target in targets:
+        level = int(target.get("level", 0))
+        stack[level:] = [target["name"]]
+        if str(target["id"]).startswith("C"):
+            paths[target["id"]] = list(stack)
+    return paths
+
+
+def tree_view_id(path: list[str], paths: dict[str, list[str]]) -> str:
+    """Finds the one tree view id whose path of names equals ``path``.
+
+    Raises:
+        LookupError: If no collection or more than one has that path.
+    """
+    hits = [tid for tid, p in paths.items() if p == path]
+    if len(hits) != 1:
+        raise LookupError(f"{len(hits)} collections at {' / '.join(path)}")
+    return hits[0]
+
+
 def search_terms(item: dict) -> list[str]:
     """The quick-search terms that find possible duplicates of ``item``."""
     terms = [str(item["title"])]
@@ -232,22 +271,35 @@ def _new_item_key(item: dict, before: set[str]) -> str | None:
     return None
 
 
-def _apply_collections(key: str, collections: list[str]) -> str:
-    """Sets the item's collections through the Web API once it has synced."""
-    sys.path.insert(0, str(Path(__file__).parent))
-    from zotero_update import _get_zotero_client
+def collection_path(key: str) -> list[str]:
+    """The path of names of a collection, from the library down, via the Local API."""
+    names: list[str] = []
+    library = None
+    while key:
+        status, body = _http("GET", f"/api/users/0/collections/{key}?format=json")
+        if status != 200:
+            raise LookupError(f"collection {key} not found ({status})")
+        entry = json.loads(body)
+        names.insert(0, entry["data"]["name"])
+        library = entry.get("library", {}).get("name")
+        key = entry["data"].get("parentCollection") or ""
+    return [library or "My Library", *names]
 
-    zot = _get_zotero_client()
-    for _ in range(36):
-        try:
-            remote = zot.item(key)
-        except Exception:
-            time.sleep(5)
-            continue
-        remote["data"]["collections"] = sorted(set(remote["data"].get("collections", [])) | set(collections))
-        zot.update_item(remote)
-        return "set"
-    return "not synced within 3 minutes; set the collections after the next sync"
+
+def target_for(key: str) -> str:
+    """The connector's tree view id for a collection key."""
+    status, body = _http("POST", "/connector/getSelectedCollection",
+                         body=b"{}", headers={"Content-Type": "application/json"})
+    if status != 200:
+        raise LookupError(f"getSelectedCollection answered {status}")
+    targets = json.loads(body)["targets"]
+    path = collection_path(key)
+    paths = collection_paths(targets)
+    # The Local API names the user library by the account; the connector calls it by its label.
+    libraries = {p[0] for p in paths.values()}
+    if path[0] not in libraries and len(libraries) == 1:
+        path[0] = next(iter(libraries))
+    return tree_view_id(path, paths)
 
 
 # ---------------------------------------------------------------- commands
@@ -259,7 +311,7 @@ def plan(request: dict) -> dict:
     return {
         "target": save_target(),
         "item": connector_item(item, "item-1"),
-        "collections_after_sync": item.get("collections", []),
+        "collection": item.get("collections", [None])[0] if item.get("collections") else None,
         "pdf": request.get("pdf"),
         "pdf_bytes": Path(request["pdf"]).stat().st_size if request.get("pdf") else None,
         "pdf_url": request.get("pdf_url"),
@@ -287,6 +339,13 @@ def cmd_check(path: Path, apply: bool, allow_duplicate: bool) -> None:
         sys.exit(1)
 
     item = request["item"]
+    target = None
+    if item.get("collections"):
+        try:
+            target = target_for(item["collections"][0])
+        except LookupError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
     before = {c["key"] for c in local_candidates(item)}
     session = "agent-" + secrets.token_hex(6)
     payload = {"sessionID": session, "uri": request.get("pdf_url") or item.get("url") or "",
@@ -314,12 +373,15 @@ def cmd_check(path: Path, apply: bool, allow_duplicate: bool) -> None:
         if not attached:
             print(f"Warning: saveAttachment answered {status}: {body[:300]!r}", file=sys.stderr)
 
+    collection = "none requested"
+    if target:
+        status, body = _http("POST", "/connector/updateSession",
+                             body=json.dumps({"sessionID": session, "target": target}).encode(),
+                             headers={"Content-Type": "application/json"})
+        collection = "set" if status == 200 else f"not set ({status}: {body[:200]!r})"
     key = _new_item_key(item, before)
-    collections = "none requested"
-    if key and item.get("collections"):
-        collections = _apply_collections(key, item["collections"])
-    print(json.dumps({"status": "created", "key": key, "pdf_attached": attached,
-                      "collections": collections, "target": p["target"]},
+    print(json.dumps({"status": "created", "key": key, "session": session,
+                      "pdf_attached": attached, "collection": collection},
                      indent=2, ensure_ascii=False))
 
 
