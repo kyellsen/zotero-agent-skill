@@ -200,8 +200,23 @@ uv run scripts/zotero_create.py create REQUEST.json --apply   # write, after app
 saved, the PDF with its size, and every library item with the same title or
 the same DOI, ISBN or report number. `--apply` refuses with exit code 2 when
 such a duplicate exists; `--allow-duplicate` overrides that only on the
-user's word. It prints the new item's key, the session id, whether the PDF was
-attached, and whether the collection was set.
+user's word. It prints the new item's key, the session id, the PDF state,
+and whether the collection was set.
+
+The PDF state comes from the item's children in the Local API, not from the
+HTTP status of `saveAttachment`. `--apply` sends the PDF, looks for it for up
+to 15 s, and sends it again (three times at most) only while the children
+show no PDF:
+
+| `pdf_attached` | Meaning | What to do |
+|---|---|---|
+| `true` | A PDF attachment was seen; its key is in `attachments` | Nothing |
+| `false` | The children were read and hold no PDF | Attach the PDF by hand in Zotero, as `pdf_note` says |
+| `null` | Could not be checked (key not found, Local API failed) | Look at the item; attach by hand only if it has no PDF |
+
+The attachment's `url` is `pdf_url`, else the item's `url`, else the local
+file as a `file://` URI. Zotero 10 refuses an empty `url` in
+`importFromNetworkStream` and the connector answers that with HTTP 500.
 
 ### Workflow for a new item
 
@@ -216,7 +231,9 @@ attached, and whether the collection was set.
 5.  **STOP — wait for explicit approval.** One approval may cover a reviewed
     list of items; each item still gets its own `create --apply` call.
 6.  **Apply, then verify** with `zotero_local_read`'s `get-metadata` on the
-    printed key: fields, the PDF attachment and the citation key.
+    printed key: fields, the PDF attachment and the citation key. When
+    `pdf_attached` is not `true`, tell the user plainly which PDF must be
+    attached to which item by hand; never re-run `create` for it.
 
 ## Mandatory Workflow for corrections
 

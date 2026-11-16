@@ -122,3 +122,128 @@ def test_an_unknown_or_ambiguous_path_is_refused():
         zc.tree_view_id(["My Library", "Baumkataster", "STA"], paths)
     with pytest.raises(LookupError, match="0 collections"):
         zc.tree_view_id(["My Library", "Missing"], paths)
+
+
+# ---------------------------------------------------------------- attaching the PDF
+
+
+@pytest.mark.unit
+def test_attachment_url_is_never_empty(tmp_path):
+    pdf = tmp_path / "doc.pdf"
+    base = {"item": {k: v for k, v in ITEM.items() if k != "url"}, "pdf": str(pdf)}
+    assert zc.attachment_url({**base, "pdf_url": "https://x/doc.pdf"}) == "https://x/doc.pdf"
+    assert zc.attachment_url({**base, "item": {**ITEM, "url": "https://x/page"}}) == "https://x/page"
+    assert zc.attachment_url(base) == pdf.as_uri()
+
+
+@pytest.mark.unit
+def test_pdf_attachments_ignore_notes_and_other_files():
+    children = [
+        {"key": "PDF00001", "data": {"itemType": "attachment", "contentType": "application/pdf"}},
+        {"key": "HTML0001", "data": {"itemType": "attachment", "contentType": "text/html"}},
+        {"key": "NOTE0001", "data": {"itemType": "note"}},
+    ]
+    assert zc.pdf_attachments(children) == ["PDF00001"]
+
+
+PDF_CHILD = [{"key": "ATTACH01", "data": {"itemType": "attachment", "contentType": "application/pdf"}}]
+
+
+class FakeZotero:
+    """Stands in for ``_http``: scripted saveAttachment answers, children listings."""
+
+    def __init__(self, answers, children_after=None, children_status=200):
+        self.answers = list(answers)
+        self.children_after = children_after  # PDF appears after this many sends
+        self.children_status = children_status
+        self.sends = []
+
+    def __call__(self, method, path, *, body=None, headers=None, timeout=60):
+        if path.startswith("/connector/saveAttachment"):
+            self.sends.append(json.loads(headers["X-Metadata"]))
+            return self.answers.pop(0), b""
+        if path.startswith("/api/users/0/items/NEWITEM1/children"):
+            if self.children_status != 200:
+                return self.children_status, b""
+            done = self.children_after is not None and len(self.sends) >= self.children_after
+            return 200, json.dumps(PDF_CHILD if done else []).encode()
+        raise AssertionError(f"unexpected request {method} {path}")
+
+
+@pytest.fixture
+def pdf_request(tmp_path, monkeypatch):
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n%test\n")
+    monkeypatch.setattr(zc, "ATTACH_VERIFY_SECONDS", 0)
+    monkeypatch.setattr(zc.time, "sleep", lambda s: None)
+    return {"item": {k: v for k, v in ITEM.items() if k != "url"}, "pdf": str(pdf)}
+
+
+@pytest.mark.unit
+def test_a_500_with_the_pdf_present_counts_as_attached(pdf_request, monkeypatch):
+    fake = FakeZotero([500], children_after=1)
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")
+    assert result["attached"] is True and result["attachments"] == ["ATTACH01"]
+    assert result["attempts"] == 1
+    assert fake.sends[0]["url"] == Path(pdf_request["pdf"]).as_uri()
+    assert fake.sends[0]["parentItemID"] == "item-1"
+
+
+@pytest.mark.unit
+def test_a_failed_send_is_retried_until_the_pdf_shows_up(pdf_request, monkeypatch):
+    fake = FakeZotero([500, 500, 201], children_after=3)
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")
+    assert result["attached"] is True and result["attempts"] == 3
+
+
+@pytest.mark.unit
+def test_retries_are_bounded_and_end_in_false(pdf_request, monkeypatch):
+    fake = FakeZotero([500] * zc.ATTACH_ATTEMPTS)
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")
+    assert result["attached"] is False
+    assert len(fake.sends) == zc.ATTACH_ATTEMPTS
+    note = zc.report("NEWITEM1", "agent-1", pdf_request["pdf"], result, "none requested")["pdf_note"]
+    assert "by hand" in note and pdf_request["pdf"] in note
+
+
+@pytest.mark.unit
+def test_an_unknown_session_is_not_resent(pdf_request, monkeypatch):
+    fake = FakeZotero([400])
+    monkeypatch.setattr(zc, "_http", fake)
+    assert zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")["attached"] is False
+    assert len(fake.sends) == 1
+
+
+@pytest.mark.unit
+def test_an_existing_pdf_is_never_sent_again(pdf_request, monkeypatch):
+    fake = FakeZotero([], children_after=0)
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")
+    assert result["attached"] is True and fake.sends == []
+
+
+@pytest.mark.unit
+def test_unreadable_children_give_none_and_no_blind_resend(pdf_request, monkeypatch):
+    fake = FakeZotero([500, 500, 500], children_status=500)
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", "NEWITEM1")
+    assert result["attached"] is None and len(fake.sends) == 1
+    out = zc.report("NEWITEM1", "agent-1", pdf_request["pdf"], result, "none requested")
+    assert out["pdf_attached"] is None and "could not verify" in out["pdf_note"]
+
+
+@pytest.mark.unit
+def test_without_an_item_key_the_pdf_is_sent_once_and_reported_unverified(pdf_request, monkeypatch):
+    fake = FakeZotero([201, 201])
+    monkeypatch.setattr(zc, "_http", fake)
+    result = zc.attach_pdf(pdf_request, "agent-1", None)
+    assert result["attached"] is None and len(fake.sends) == 1
+
+
+@pytest.mark.unit
+def test_report_without_a_pdf_says_so():
+    out = zc.report("NEWITEM1", "agent-1", None, None, "set")
+    assert out["pdf_attached"] is None and out["pdf_note"] == "no PDF requested"
