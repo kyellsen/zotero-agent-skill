@@ -47,6 +47,12 @@ SERVER_FIELDS = {"key", "version", "dateAdded", "dateModified", "relations",
                  "collections", "citationKey", "parentItem", "deleted"}
 #: Identifiers that make two items the same work.
 ID_FIELDS = ("DOI", "ISBN", "reportNumber", "number")
+#: How often the PDF is sent at most; a resend happens only after the Local
+#: API has shown that no PDF is attached.
+ATTACH_ATTEMPTS = 3
+#: How long to look for the attachment after each send, in seconds.
+ATTACH_VERIFY_SECONDS = 15.0
+ATTACH_POLL_SECONDS = 1.0
 
 
 class RequestError(ValueError):
@@ -216,6 +222,38 @@ def search_terms(item: dict) -> list[str]:
     return terms
 
 
+def attachment_url(request: dict) -> str:
+    """The ``url`` the connector stores on the PDF attachment.
+
+    Zotero's ``importFromNetworkStream`` refuses an empty ``url``
+    (``'url' not provided``) and ``/connector/saveAttachment`` answers that
+    with HTTP 500, so the url is never empty: the PDF's source, else the
+    item's URL, else the local file as a ``file://`` URI.
+
+    Args:
+        request: A request as ``load_request`` returns it, with a ``pdf``.
+
+    Returns:
+        A non-empty URL.
+    """
+    return (request.get("pdf_url") or request["item"].get("url")
+            or Path(request["pdf"]).as_uri())
+
+
+def pdf_attachments(children: list[dict]) -> list[str]:
+    """Keys of the PDF attachments among an item's children.
+
+    Args:
+        children: Entries of ``/api/users/0/items/<key>/children``.
+
+    Returns:
+        The keys of children that are attachments with a PDF content type.
+    """
+    return [c["key"] for c in children
+            if c.get("data", {}).get("itemType") == "attachment"
+            and c.get("data", {}).get("contentType") == "application/pdf"]
+
+
 # ---------------------------------------------------------------- local Zotero
 
 
@@ -269,6 +307,82 @@ def _new_item_key(item: dict, before: set[str]) -> str | None:
                 return cand["key"]
         time.sleep(0.5)
     return None
+
+
+def attached_pdfs(key: str) -> list[str] | None:
+    """Keys of the PDFs attached to item ``key``, or None if the Local API fails."""
+    status, body = _http("GET", f"/api/users/0/items/{key}/children?format=json")
+    if status != 200:
+        return None
+    return pdf_attachments(json.loads(body))
+
+
+def _wait_for_pdf(key: str) -> list[str] | None:
+    """Polls the item's children until a PDF shows up or the wait ends."""
+    found: list[str] | None = None
+    deadline = time.monotonic() + ATTACH_VERIFY_SECONDS
+    while True:
+        found = attached_pdfs(key)
+        if found or time.monotonic() >= deadline:
+            return found
+        time.sleep(ATTACH_POLL_SECONDS)
+
+
+def attach_pdf(request: dict, session: str, key: str | None) -> dict:
+    """Sends the PDF to the save session and checks that it arrived.
+
+    The HTTP status of ``/connector/saveAttachment`` is only a hint: the
+    result is what the Local API lists as the item's children. The PDF is
+    sent again, up to ``ATTACH_ATTEMPTS`` times, only when the children show
+    no PDF, so a slow first save never turns into a second attachment.
+
+    Args:
+        request: The create request, with a ``pdf``.
+        session: The connector session that created the item as ``item-1``.
+        key: The new item's key, or None if it could not be found.
+
+    Returns:
+        ``{"attached": True | False | None, "attachments": [...],
+        "attempts": n, "last_status": ..., "url": ...}``; ``attached`` is None
+        when the item's key is unknown and nothing could be verified.
+    """
+    pdf = Path(request["pdf"])
+    url = attachment_url(request)
+    meta = {"sessionID": session, "parentItemID": "item-1",
+            "title": "Full Text PDF", "url": url}
+    result: dict = {"attached": None, "attachments": [], "attempts": 0,
+                    "last_status": None, "url": url}
+    if key and (existing := attached_pdfs(key)):
+        result.update(attached=True, attachments=existing)
+        return result
+    for _ in range(ATTACH_ATTEMPTS):
+        result["attempts"] += 1
+        status, body = _http("POST", "/connector/saveAttachment?sessionID=" + session,
+                             body=pdf.read_bytes(),
+                             headers={"Content-Type": "application/pdf",
+                                      "X-Metadata": json.dumps(meta),
+                                      "X-Zotero-Connector-API-Version": CONNECTOR_API_VERSION},
+                             timeout=300)
+        result["last_status"] = status
+        if status != 201:
+            print(f"Warning: saveAttachment answered {status}: {body[:300]!r}", file=sys.stderr)
+        if not key:
+            # Nothing to verify against; trust a 201 once, never resend blind.
+            result["attached"] = None
+            return result
+        found = _wait_for_pdf(key)
+        if found:
+            result.update(attached=True, attachments=found)
+            return result
+        if found is None:
+            # The children cannot be read; a resend could add a second PDF.
+            result["attached"] = None
+            return result
+        result["attached"] = False
+        if status in (200, 400, 409):
+            # Files not editable, bad request or unknown session: a resend changes nothing.
+            break
+    return result
 
 
 def collection_path(key: str) -> list[str]:
@@ -358,20 +472,8 @@ def cmd_check(path: Path, apply: bool, allow_duplicate: bool) -> None:
         print(f"Error: saveItems answered {status}: {body[:300]!r}", file=sys.stderr)
         sys.exit(1)
 
-    attached = None
-    if request.get("pdf"):
-        pdf = Path(request["pdf"])
-        meta = {"sessionID": session, "parentItemID": "item-1",
-                "title": "Full Text PDF", "url": request.get("pdf_url") or ""}
-        status, body = _http("POST", "/connector/saveAttachment?sessionID=" + session,
-                             body=pdf.read_bytes(),
-                             headers={"Content-Type": "application/pdf",
-                                      "X-Metadata": json.dumps(meta),
-                                      "X-Zotero-Connector-API-Version": CONNECTOR_API_VERSION},
-                             timeout=300)
-        attached = status == 201
-        if not attached:
-            print(f"Warning: saveAttachment answered {status}: {body[:300]!r}", file=sys.stderr)
+    key = _new_item_key(item, before)
+    pdf = attach_pdf(request, session, key) if request.get("pdf") else None
 
     collection = "none requested"
     if target:
@@ -379,10 +481,38 @@ def cmd_check(path: Path, apply: bool, allow_duplicate: bool) -> None:
                              body=json.dumps({"sessionID": session, "target": target}).encode(),
                              headers={"Content-Type": "application/json"})
         collection = "set" if status == 200 else f"not set ({status}: {body[:200]!r})"
-    key = _new_item_key(item, before)
-    print(json.dumps({"status": "created", "key": key, "session": session,
-                      "pdf_attached": attached, "collection": collection},
-                     indent=2, ensure_ascii=False))
+    outcome = report(key, session, request.get("pdf"), pdf, collection)
+    print(json.dumps(outcome, indent=2, ensure_ascii=False))
+    if pdf and pdf["attached"] is not True:
+        print(f"Warning: PDF {outcome['pdf_note']}", file=sys.stderr)
+
+
+def report(key: str | None, session: str, pdf_path: str | None,
+           pdf: dict | None, collection: str) -> dict:
+    """The outcome of a create, with the PDF state as the Local API showed it.
+
+    ``pdf_attached`` is True only when an attachment was seen, False only
+    when the item's children were read and hold no PDF, and None when it
+    could not be checked; ``pdf_note`` then says what to do by hand.
+    """
+    out: dict = {"status": "created", "key": key, "session": session,
+                 "pdf_attached": None, "collection": collection}
+    if pdf is None:
+        out["pdf_note"] = "no PDF requested"
+        return out
+    out.update(pdf_attached=pdf["attached"], attachments=pdf["attachments"],
+               attach_attempts=pdf["attempts"], attach_url=pdf["url"])
+    if pdf["attached"] is True:
+        out["pdf_note"] = "attached, verified through the Local API"
+    elif pdf["attached"] is False:
+        out["pdf_note"] = (f"NOT attached after {pdf['attempts']} attempt(s) "
+                           f"(last HTTP {pdf['last_status']}); attach {pdf_path} "
+                           f"to item {key} by hand in Zotero")
+    else:
+        out["pdf_note"] = (f"could not verify (item key {key or 'not found'}, "
+                           f"last HTTP {pdf['last_status']}); check item {key or 'in Zotero'} "
+                           f"and attach {pdf_path} by hand if it has no PDF")
+    return out
 
 
 def main() -> None:
