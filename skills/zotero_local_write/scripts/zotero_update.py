@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["pyzotero", "python-dotenv"]
+# dependencies = ["pyzotero"]
 # ///
 """Zotero Local Write — Controlled metadata corrections via Web API.
 
 A platform-agnostic CLI tool for AI agents to read and update Zotero item
-metadata through the Zotero Web API. Requires ZOTERO_API_KEY and
-ZOTERO_LIBRARY_ID environment variables set in ~/.env.
+metadata through the Zotero Web API. The API key comes from the RAM session
+`zotero_session.py login` started; the library ID from the running Zotero.
 
 Usage:
     uv run zotero_update.py read "ZOTERO_KEY"
@@ -17,43 +17,27 @@ Usage:
 import argparse
 import json
 import sys
-from pathlib import Path
 
 
 def _load_credentials() -> tuple[str, str]:
-    """Loads Zotero API credentials from ~/.env.
+    """Gets the library ID from the running Zotero and the key from RAM.
+
+    The key comes from the session `zotero_session.py login` started; the
+    library ID is no secret and is read from Zotero's local API.
 
     Returns:
         Tuple of (library_id, api_key).
 
     Raises:
-        SystemExit: If credentials are missing.
+        SystemExit: If no session is active or Zotero is not running.
     """
-    from dotenv import dotenv_values
+    from zotero_session import SessionError, read_api_key, read_library_id
 
-    env_path = Path.home() / ".env"
-    if not env_path.exists():
-        print(
-            "Error: ~/.env not found. Create it with ZOTERO_API_KEY and "
-            "ZOTERO_LIBRARY_ID.",
-            file=sys.stderr,
-        )
+    try:
+        return read_library_id(), read_api_key()
+    except SessionError as e:
+        print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
-
-    values = dotenv_values(env_path)
-    api_key = values.get("ZOTERO_API_KEY")
-    library_id = values.get("ZOTERO_LIBRARY_ID")
-
-    if not api_key:
-        print("Error: ZOTERO_API_KEY not found in ~/.env.", file=sys.stderr)
-        sys.exit(1)
-    if not library_id:
-        print(
-            "Error: ZOTERO_LIBRARY_ID not found in ~/.env.", file=sys.stderr
-        )
-        sys.exit(1)
-
-    return library_id, api_key
 
 
 def _get_zotero_client():

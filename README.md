@@ -24,7 +24,7 @@ with **Antigravity**, **Claude Code**, **Codex**, and **Cursor**.
 ├──────────────────┼──────────────────────────────┤
 │ Local REST API   │ Zotero Web API               │
 │ :23119/api/      │ api.zotero.org (R/W)         │
-│ READ-ONLY        │ pyzotero + ZOTERO_API_KEY    │
+│ READ-ONLY        │ pyzotero + key from RAM      │
 │                  │ Connector :23119/connector/  │
 │                  │ (create only, local files)   │
 ├──────────────────┴──────────────────────────────┤
@@ -41,9 +41,12 @@ with **Antigravity**, **Claude Code**, **Codex**, and **Cursor**.
 - **`~/Zotero/`** — Local Zotero data directory (configurable via `--zotero-dir`)
 - **`pdftotext`** — Optional, for PDF text extraction fallback (`poppler-utils`)
 
-For write access only:
-- **`ZOTERO_API_KEY`** — In `~/.env` (obtain from https://www.zotero.org/settings/keys)
-- **`ZOTERO_LIBRARY_ID`** — In `~/.env` (your personal library ID)
+For metadata corrections only:
+- **A write session** — the Web API key (from https://www.zotero.org/settings/keys,
+  kept in Bitwarden) is stored in no file. `zotero_session.py login` asks for it
+  at the terminal and holds it in RAM (`$XDG_RUNTIME_DIR/zotero_agent_skill/`)
+  for three hours; `logout` ends the session at once.
+- **Zotero running** — the library ID is read from its local API, not configured.
 
 ## Installation
 
@@ -89,7 +92,10 @@ uv run skills/zotero_local_read/scripts/zotero_search.py get-text "YVHV6XLI"
 # Get item metadata (local, no API key needed)
 uv run skills/zotero_local_read/scripts/zotero_search.py get-metadata "YVHV6XLI"
 
-# Read item metadata via Web API (write skill)
+# Start a write session: asks for the API key, keeps it in RAM for 3 hours
+uv run skills/zotero_local_write/scripts/zotero_session.py login
+
+# Read item metadata via Web API (write skill, needs the session)
 uv run skills/zotero_local_write/scripts/zotero_update.py read "YVHV6XLI"
 ```
 
