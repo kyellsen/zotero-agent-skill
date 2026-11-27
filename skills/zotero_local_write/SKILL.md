@@ -4,9 +4,11 @@ description: >-
   Correct metadata for a single Zotero item via the Zotero Web API, or create
   one new item with its PDF through the running Zotero app. Use when the user
   asks to fix, update, or correct Zotero metadata (title, authors, date, DOI,
-  etc.), or to add a source or a downloaded PDF to Zotero. Requires
-  ZOTERO_API_KEY and ZOTERO_LIBRARY_ID in ~/.env. Always shows a diff or a
-  plan and waits for explicit user approval before writing.
+  etc.), or to add a source or a downloaded PDF to Zotero. Metadata
+  corrections need a write session the user starts in a terminal
+  (`zotero_session.py login`, the API key held in RAM for a few hours) and
+  the running Zotero app; no key is stored in any file. Always shows a diff
+  or a plan and waits for explicit user approval before writing.
   Trigger on: add to Zotero, in Zotero einpflegen, import PDF to Zotero, new Zotero item,
   Zotero fix, metadata correction, update Zotero, fix title, fix
   author, fix DOI, zotero-fix.
@@ -22,34 +24,42 @@ with their PDF through the running Zotero app (`zotero_create.py`).
 
 1.  **`uv`**: Read the `uv` skill and follow its setup instructions to ensure
     `uv` is installed and on PATH.
-2.  **`.env` file**: Make sure `~/.env` exists. Create one if it does not exist.
-3.  **`ZOTERO_API_KEY`**: Must be set in `~/.env`. Obtain from
-    https://www.zotero.org/settings/keys (requires "Allow write access").
-4.  **`ZOTERO_LIBRARY_ID`**: Must be set in `~/.env`. Find your library ID at
-    https://www.zotero.org/settings/keys (shown as "Your userID for use in API
-    calls").
+2.  **Zotero is running.** `zotero_update.py` reads the library ID from the
+    app's local API (`localhost:23119`), `zotero_create.py` writes through
+    its connector. Neither needs the ID configured anywhere.
+3.  **A write session**, for `zotero_update.py` only — see below.
 
-If the variables are missing from `~/.env`, do NOT ask the user to paste them
-into the chat (this would leak keys into the agent's context). Instead, give the
-user these commands:
+### The write session: the API key is asked for
 
-```bash
-printf "Enter Zotero API key (typing hidden): " && read -s key && echo && echo "ZOTERO_API_KEY=$key" >> ~/.env && echo "Saved."
-```
+The Web API key can change the whole library, so it is stored in no file:
+not in `~/.env`, not in the repository. It lives in Bitwarden, and the user
+starts a session in a terminal, from any directory:
 
 ```bash
-printf "Enter Zotero Library ID: " && read lib_id && echo "ZOTERO_LIBRARY_ID=$lib_id" >> ~/.env && echo "Saved."
+uv run ~/.claude/skills/zotero_local_write/scripts/zotero_session.py login
 ```
 
-The scripts load credentials automatically via `dotenv`. **NEVER** read, print,
-or inspect the `~/.env` file or its variables (e.g. no `cat`, `grep`, `echo`,
-`printenv`, or `os.environ.get` on keys). Credentials must stay out of the
-agent's context.
+`login` asks for the key without echo (paste it from the Bitwarden entry
+"Zotero API key"), checks at zotero.org that it has write access, and keeps
+it in `$XDG_RUNTIME_DIR/zotero_agent_skill/api_key` — RAM, mode 0600 — for
+three hours (`--hours N`, at most eight). A user timer deletes it then, also
+after a suspend; a reboot or logout empties the tmpfs before that;
+`zotero_session.py logout` ends it at once, and `status` says whether a
+session is active. Zotero has no session token, so what is kept is the key
+itself; it is created at https://www.zotero.org/settings/keys with "Allow
+write access".
+
+An agent's shell has no terminal, so an agent cannot log in: `login` refuses
+there. When `zotero_update.py` reports that no session is active, give the
+user the login command above and wait. Do NOT ask the user to paste the key
+into the chat, and **NEVER** read, print or copy the session file (no `cat`,
+`grep`, `echo` on it): the key must stay out of the agent's context.
 
 ## Structure of the Skill Folder
 
 -   `SKILL.md` — This file
 -   `scripts/zotero_update.py` — CLI tool (read, update)
+-   `scripts/zotero_session.py` — CLI tool (login, logout, status): the API key in RAM
 -   `scripts/zotero_create.py` — CLI tool (target, check, create): a new item with its PDF
 -   `references/web-api-reference.md` — Zotero Web API field reference
 
@@ -290,8 +300,9 @@ so the Local API reflects the changes.
 
 | Situation | Behavior | Action |
 |---|---|---|
-| `ZOTERO_API_KEY` missing | Exit code 1, error on stderr | Follow prerequisite setup |
-| `ZOTERO_LIBRARY_ID` missing | Exit code 1, error on stderr | Follow prerequisite setup |
+| No write session (never logged in, expired, reboot) | Exit code 1, error on stderr names the login command | Give the user the command, wait for the login |
+| Zotero not running | Exit code 1, "Zotero is not running" on stderr | Start Zotero (`zotero_local_read` does it), retry |
+| Key rejected (403 "Invalid key") | Exit code 1, pyzotero exception | The key was revoked: user logs in again with a valid one |
 | Item key not found (404) | Exit code 1, pyzotero exception | Verify key with `search` first |
 | Network error | Exit code 1, pyzotero exception | Check internet connection |
 | Version conflict (412) | Exit code 1, pyzotero exception | Re-read item and retry |
