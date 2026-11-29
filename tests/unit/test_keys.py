@@ -3,8 +3,8 @@
 from typing import Any
 
 import pytest
-from fake_library import FakeLibrary
 
+from fake_library import FakeLibrary
 from zotero_agent import keys
 
 pytestmark = pytest.mark.unit

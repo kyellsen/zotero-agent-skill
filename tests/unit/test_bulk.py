@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
-from fake_library import FakeLibrary
 
+from fake_library import FakeLibrary
 from zotero_agent import bulk
 
 pytestmark = pytest.mark.unit
