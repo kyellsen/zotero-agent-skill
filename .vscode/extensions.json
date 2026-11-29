@@ -1,0 +1,45 @@
+{
+  // Editor and quality gate have to say the same thing: every recommendation
+  // here mirrors a stage of `scripts/check.py`, and nothing else.
+  "recommendations": [
+    // 🐍 Python & Quality Assurance
+    "ms-python.python",
+    // The Marketplace ID is the publisher, `charliermarsh`, not the org:
+    // `astral-sh.ruff` does not exist, so the [python] defaultFormatter
+    // pointed nowhere and format-on-save silently did nothing.
+    "charliermarsh.ruff",
+    "astral-sh.ty",
+
+    // ⚙️ Configurations & Env
+    "tamasfe.even-better-toml",
+    "redhat.vscode-yaml",
+    "mikestead.dotenv",
+
+    // 🐚 Shell & Scripts
+    "timonwong.shellcheck",
+    "foxundermoon.shell-format",
+
+
+    // 🔤 Spell checking (German prose in docs and documents, English code)
+    "streetsidesoftware.code-spell-checker",
+    "streetsidesoftware.code-spell-checker-german",
+
+    // 🛠️ General Productivity
+    "eamodio.gitlens",
+    "yzhang.markdown-all-in-one"
+  ],
+
+  // Anything that would become a *second* type checker, or replace a formatter
+  // the gate does not run. `scripts/check.py` knows exactly one type-checking
+  // stage — ty — and ruff replaces black/isort/flake8. A second checker means
+  // two verdicts on the same file and only one of them blocks the commit.
+  "unwantedRecommendations": [
+    "ms-python.mypy-type-checker",
+    "meta.pyrefly",
+    "ms-pyright.pyright",
+    "detachhead.basedpyright",
+    "ms-python.black-formatter",
+    "ms-python.isort",
+    "ms-python.flake8"
+  ]
+}

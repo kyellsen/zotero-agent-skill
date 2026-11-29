@@ -1,7 +1,7 @@
 {
   "name": "zotero-local",
-  "version": "1.2.0",
-  "description": "Agent skills for local Zotero library access (SQLite + REST API + Web API)",
+  "version": "2.0.0",
+  "description": "Agent skill and tools for the local Zotero library: pyzotero's MCP server, a launcher that starts Zotero on demand, bulk changes",
   "author": {
     "name": "Kyell Jensen"
   },

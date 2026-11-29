@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # Actions -> CI -> Run workflow: every tier (`just ci`), the ones a push may
+  # leave out included.
+  workflow_dispatch:
+
+# The job reads the repository and nothing else; a job that needs more asks
+# for it on its own, never here.
+permissions:
+  contents: read
+
+# A newer push to the same ref makes the run before it moot; a manual run is
+# a group of its own, so a push does not cancel the full run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every action is pinned by commit, its release in the comment: a tag can be
+# moved to other code, a commit cannot. Dependabot proposes the next release
+# (.github/dependabot.yml).
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # A push run takes two to five minutes and has 15; a manual run carries
+    # every tier and has 120. Either stops a hung run long before GitHub's six
+    # hours.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 120 || 15 }}
+    steps:
+      # No step pushes, so the token is not left in .git/config for the
+      # steps after it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      # just at the release the laptop's Fedora ships, the one the hooks run
+      # there; no Dependabot moves it, so a newer just is a commit of its own.
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      # The project's own runner setup: system packages, a binary a test
+      # drives. This workflow is merged on every template update, so a step
+      # the project adds here conflicts sooner or later; scripts/ci-setup.sh
+      # is the project's file instead. The template never renders it, so
+      # without one there is nothing to do. It runs on the runner as the
+      # runner user (sudo works there), before the venv is built.
+      - name: Project setup (scripts/ci-setup.sh)
+        run: if [ -f scripts/ci-setup.sh ]; then bash scripts/ci-setup.sh; fi
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # A push or a pull request runs `just ci-push`: the gate, then the tiers
+      # `push` in [tool.tiers] in pyproject.toml names -- every tier unless the
+      # project leaves one out. A manual run is `just ci`, every tier.
+      - name: Run CI Pipeline
+        env:
+          EVENT: ${{ github.event_name }}
+        run: if [ "$EVENT" = workflow_dispatch ]; then just ci; else just ci-push; fi

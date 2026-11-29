@@ -1,0 +1,168 @@
+[project]
+name = "zotero-agent-skill"
+version = "2.0.0"
+description = "Zotero for agents: the pyzotero MCP server, a launcher that starts Zotero on demand, and bulk processing of a local library"
+authors = [
+    { name = "Kyell Jensen", email = "mail@kyelljensen.de" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    # The client, its CLI and its MCP server. Pinned to one release: the MCP
+    # server holds a key that may write to the whole library, so a new version
+    # arrives as a commit that names it, never with a lock refresh.
+    "pyzotero[cli,mcp]==1.17.0",
+    "pydantic>=2.0",  # the bulk file's schema
+]
+
+[project.scripts]
+zotero-agent = "zotero_agent.cli:main"
+zotero-mcp = "zotero_agent.cli:mcp_main"
+
+[dependency-groups]
+dev = [
+    # Pinned to a minor range on purpose: `ruff format` output changes between
+    # minor releases, and this template ships pre-formatted files. An open upper
+    # bound would turn every generated project red on the next ruff release.
+    "ruff>=0.17,<0.18",
+    # The gate's type checker. Pinned to one release until ty's 1.0: its
+    # findings still change from one release to the next, and a new finding on
+    # unchanged code is no reason the commit caused. A newer ty is a commit of
+    # its own, made by hand.
+    "ty==0.0.98",
+    "pytest>=8.0",
+    # The test tooling the tiers rely on: a hard per-test timeout (the unit
+    # tier's "under a second" is checked, not hoped), xdist for a parallel run
+    # where a project wants one, cov for the opt-in report, mock for fakes.
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.6",
+    "pytest-cov>=6.0",
+    "pytest-mock>=3.14",
+    # Audits .github/ (the workflow, Dependabot) in the gate, offline. Pinned to a
+    # minor range like ruff: a minor release adds audits, and a new finding on
+    # an unchanged workflow is no reason the commit caused.
+    "zizmor>=1.32,<1.33",
+]
+
+[tool.uv]
+# A venv points at the interpreter it was built with. Homebrew's and Fedora's
+# Python can change or go with `brew upgrade`, `brew autoremove` or an OS
+# update, and the venv goes with them; uv's own CPython stays put, one per
+# minor version (`uv python install`), patched in place.
+python-preference = "only-managed"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Named, not discovered: hatchling looks for src/<project name>, and a dated
+# project (`2022_name`) has its package at src/<name> (copier.yml,
+# python_module_name).
+[tool.hatch.build.targets.wheel]
+packages = ["src/zotero_agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "PTH", "RUF", "TID251"]
+# RUF001-003 flag typographic quotes and dashes as ambiguous characters; the
+# German prose in docstrings and comments uses them on purpose.
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+# A conftest.py configures the process the whole test run happens in -- thread
+# counts for BLAS and the like, set before the first import of numpy -- which
+# is an entry point's job, not a test reading the environment. The test files
+# themselves stay under the ban.
+"tests/**/conftest.py" = ["TID251"]
+# The entry points read the environment -- configuration, a CLI, `python -m` --
+# and so do the scripts that run tools; library code gets values as arguments.
+"**/config.py" = ["TID251"]
+"**/cli.py" = ["TID251"]
+"**/__main__.py" = ["TID251"]
+"scripts/{check,check_env,common,prepare_assets}.py" = ["TID251"]
+
+# Polars, not pandas, and configuration read once at the entry point -- in
+# tests too. An exception is one line with its reason: `# noqa: TID251 <why>`
+# on the line, or a per-file-ignores entry above.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"pandas".msg = "use polars; an exception carries its reason: # noqa: TID251 <why>"
+"os.environ".msg = "only the entry point reads the environment; pass values down as arguments"
+"os.getenv".msg = "only the entry point reads the environment; pass values down as arguments"
+
+# scripts/common.py and scripts/runner.py are siblings of the scripts that
+# import them, not part of the package. Without this they share a section with
+# `zotero_agent` and isort sorts them alphabetically against it, so
+# the correct import order would depend on the project's name -- and a template
+# cannot ship a file that is already sorted for every possible name.
+[tool.ruff.lint.isort]
+known-local-folder = ["common", "runner", "project_checks"]
+
+# What ty checks is scripts/check.py's TYPE_TARGETS (src/ unless
+# scripts/project_checks.py says otherwise); how strictly is set here. ty takes
+# the Python version from requires-python, and an installed package without
+# type hints is read from its source, so neither needs a line.
+[tool.ty.environment]
+# scripts/ and tests/ import their siblings by bare name (`import common`), as
+# their runners put those folders on sys.path; a project that adds them to its
+# TYPE_TARGETS needs ty to resolve the same way.
+extra-paths = ["scripts", "tests"]
+
+[tool.ty.rules]
+# Off in ty's defaults, on in mypy's strict mode, which ty replaces here: a
+# name bound on some paths only, and a generic without its type arguments
+# (disallow_any_generics).
+possibly-unresolved-reference = "error"
+missing-type-argument = "error"
+# A `ty: ignore` names the rule it silences, so it cannot hide a second finding
+# on its line -- what mypy's ignore-without-code enforced.
+blanket-ignore-comment = "error"
+
+[tool.ty.terminal]
+# ty's default, stated because the gate relies on it: a warning (deprecated, an
+# unused ignore comment) fails the check like an error.
+error-on-warning = true
+
+# Navigation only (definitions, references, hover) for the editor and the
+# agents' LSP; the gate's one type verdict is ty's, mirroring the Pylance
+# setting in .vscode/settings.json.
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "off"
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+# tests/fake_library.py is shared by the unit tests, which import it by bare
+# name -- the same resolution [tool.ty.environment] gives the type checker.
+pythonpath = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-v --import-mode=importlib --timeout=5 -q -rs"
+markers = [
+    "unit: no network, local I/O under 1 MB, under a second per test.",
+    "integration: real files or checked-in data, self-contained, never the network.",
+    "system: the full pipeline end to end; data roots, network and services live here.",
+]
+filterwarnings = [
+    "ignore:.*vert.*bool will be deprecated.*:PendingDeprecationWarning",
+    "ignore::PendingDeprecationWarning:seaborn.*",
+    "ignore::PendingDeprecationWarning:matplotlib.*",
+]
+
+# The test tiers' settings, read by scripts/tiers.py. `push` names the tiers the
+# GitHub run on push and pull request executes after the gate (`just ci-push`);
+# a manual run of the workflow and `just ci` run every tier. Leave out a tier
+# that outgrows the run's 15 minutes -- a system tier on a database.
+[tool.tiers]
+push = ["unit", "int", "system"]
+
+[tool.coverage.run]
+source = ["src/zotero_agent"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
