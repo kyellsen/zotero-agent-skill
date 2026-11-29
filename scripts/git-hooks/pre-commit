@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs this repository's quality gate before every commit.
+#
+# Versioned here instead of in .git/hooks so it survives a fresh clone;
+# 'just install-hooks' points core.hooksPath at this directory.
+#
+# What "green" means is deliberately NOT defined here — 'just check' owns that,
+# and it is the same command a human runs. New checks go into scripts/check.py.
+#
+# Nothing is stashed, so the gate judges the working tree: what you see is what
+# is tested. That is the opposite of the pre-commit framework, whose red hook is
+# only a suspicion because it hides unstaged work.
+#
+# The PATH line is not optional on this machine. Git runs hooks from a
+# non-login shell, and uv, copier and typst live under the Homebrew tree —
+# without it every commit fails with "uv: command not found". It is appended,
+# after /usr/bin, never before: Homebrew's python3 and other tools would
+# shadow the system ones the rest of the machine relies on.
+set -euo pipefail
+export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
+
+cd "$(git rev-parse --show-toplevel)"
+exec just check

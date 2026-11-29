@@ -1,2 +1,58 @@
+# === Python ===
 __pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+
+# === Project Setup ===
+.env
+
+# === Jupyter ===
+.ipynb_checkpoints/
+
+# === Typing & Formatting ===
+.ruff_cache/
 .pytest_cache/
+
+# === Testing ===
+.coverage
+htmlcov/
+
+# === Rust and web (where the repository carries them) ===
+target/
+node_modules/
+
+# === Build artefacts (a wheel, a docs site, a Rust target; nothing here is source) ===
+build/
+dist/
+site/
+
+
+# === Typst ===
+publication/*.pdf
+*.pdf
+
+# === OS & IDE ===
+# The template's two editor files are tooling and tracked, so a clone formats
+# the way the gate checks; whatever else an editor writes here stays local.
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.code-workspace
+.DS_Store
+Thumbs.db
+
+
+# Scratch, drafts, handovers — never committed; the gate's Agent Files stage checks this line
+.tmp/
+
+# What the editor writes for a session it is driving: screenshots and plan
+# documents. Same class as .tmp/ above — a plan is what somebody intended on one
+# afternoon, and a stale one in the tree reads like a description of the project
+.nimbalyst/
+nimbalyst-local/
+
+# === Claude Code (local overrides) ===
+.claude/settings.local.json

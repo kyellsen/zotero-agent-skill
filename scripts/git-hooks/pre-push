@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Runs the quality gate and the everyday test tiers before every push.
+#
+# Versioned here instead of in .git/hooks so it survives a fresh clone;
+# 'just install-hooks' points core.hooksPath at this directory.
+#
+# 'just check' then 'just test', and not 'just ci', on purpose. ci adds
+# test-all, and the tiers it adds are exactly the ones allowed to need a
+# network, a socket, a data root or a warm cache. A push from a train has none of those, and a hook
+# that fails for a reason the push did not cause gets switched off once and
+# stays off. Those tiers therefore stop at CI, which nobody can skip.
+#
+# Two calls, not 'just check test': check takes arguments for check.py, so just
+# hands it the next recipe's name, and check.py refuses it (v8.5.0 to v8.6.0).
+#
+# The PATH line is not optional on this machine. Git runs hooks from a
+# non-login shell, and uv, copier and typst live under the Homebrew tree —
+# without it every push fails with "uv: command not found". It is appended,
+# after /usr/bin, never before: Homebrew's python3 and other tools would
+# shadow the system ones the rest of the machine relies on.
+set -euo pipefail
+export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
+
+cd "$(git rev-parse --show-toplevel)"
+just check
+exec just test

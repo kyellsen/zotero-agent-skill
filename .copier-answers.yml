@@ -1,0 +1,17 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v8.8.3
+_src_path: /home/kyellsen/code/_templates/copier_repo
+description: 'Zotero for agents: the pyzotero MCP server, a launcher that starts Zotero
+    on demand, and bulk processing of a local library'
+git_hooks: full
+include_external_data: false
+include_github_actions: true
+include_rust: false
+include_typst: false
+include_vision_roadmap: false
+include_web: false
+license: none
+project_kind: app
+project_name: zotero-agent-skill
+python_version: '3.15'
+workspace_location_external: false

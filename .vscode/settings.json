@@ -1,0 +1,105 @@
+{
+  // --------------------------------------------------------
+  // 🐍 PYTHON (Ruff + ty + Testing)
+  // --------------------------------------------------------
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  // Pylance stays IntelliSense only — ty is the one type checker the gate runs.
+  "python.analysis.typeCheckingMode": "off",
+
+  // Ruff as the default formatter
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.fixAll": "explicit",
+      "source.organizeImports": "explicit"
+    }
+  },
+  // The extension bundles its own ruff. Use the pinned one from .venv instead,
+  // so the editor formats exactly the way `just check` does — the pin in
+  // pyproject.toml exists because `ruff format` output moves between minors.
+  "ruff.importStrategy": "fromEnvironment",
+
+  // ty's diagnostics from the ty pinned in .venv, the release the gate runs
+  // (the extension's default, stated because the gate relies on it). Its
+  // language services stay off, so hover and completion come from Pylance
+  // alone instead of twice.
+  "ty.importStrategy": "fromEnvironment",
+  "ty.disableLanguageServices": true,
+
+  // --------------------------------------------------------
+  // 🐚 SHELL SCRIPTS
+  // --------------------------------------------------------
+  "[shellscript]": {
+    "editor.defaultFormatter": "foxundermoon.shell-format",
+    "editor.formatOnSave": true,
+    "editor.tabSize": 2
+  },
+
+  // --------------------------------------------------------
+  // ⚙️ YAML
+  // --------------------------------------------------------
+  "[yaml]": {
+    "editor.defaultFormatter": "redhat.vscode-yaml",
+    "editor.formatOnSave": true
+  },
+
+  // --------------------------------------------------------
+  // 🔤 SPELL CHECKING
+  // --------------------------------------------------------
+  "cSpell.language": "de-de,en",
+  "cSpell.enabledFileTypes": {
+    "typst": true,
+    "markdown": true
+  },
+  // Domain terms grow into this list via the editor's quick fix.
+  "cSpell.words": [],
+
+  // --------------------------------------------------------
+  // 🧹 GENERAL CLEANUP
+  // --------------------------------------------------------
+  // Without the generated trees below, the file watcher indexes the build
+  // artefacts and full-text search answers from .venv.
+  "files.exclude": {
+    "**/.git": true,
+    "**/.svn": true,
+    "**/.hg": true,
+    "**/CVS": true,
+    "**/.DS_Store": true,
+    "**/Thumbs.db": true,
+    "**/__pycache__": true,
+    "**/.pytest_cache": true,
+    "**/.ruff_cache": true,
+    "**/*.egg-info": true,
+    "**/.venv": true,
+    ".tmp": true,
+    "nimbalyst-local": true,
+    "site": true,
+    "target": true
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/__pycache__": true,
+    "**/*.code-search": true,
+    "**/.venv": true,
+    ".tmp": true,
+    "nimbalyst-local": true,
+    "site": true,
+    "target": true,
+    "uv.lock": true
+  },
+  "files.watcherExclude": {
+    "**/.git/objects/**": true,
+    "**/.git/subtree-cache/**": true,
+    "**/__pycache__/**": true,
+    "**/.ruff_cache/**": true,
+    "**/.pytest_cache/**": true,
+    "**/.venv/**": true,
+    "**/.tmp/**": true,
+    "**/nimbalyst-local/**": true,
+    "**/site/**": true,
+    "**/target/**": true
+  }
+}
