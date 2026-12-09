@@ -3,7 +3,7 @@ name = "zotero-agent-skill"
 version = "2.0.0"
 description = "Zotero for agents: the pyzotero MCP server, a launcher that starts Zotero on demand, and bulk processing of a local library"
 authors = [
-    { name = "Kyell Jensen", email = "96124215+kyellsen@users.noreply.github.com" }
+    { name = "Kyell Jensen", email = "dev@kyelljensen.de" }
 ]
 requires-python = ">=3.15"
 dependencies = [

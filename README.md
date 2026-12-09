@@ -2,7 +2,7 @@
 
 > Zotero for agents: the pyzotero MCP server, a launcher that starts Zotero on demand, and bulk processing of a local library
 
-**Author:** Kyell Jensen (96124215+kyellsen@users.noreply.github.com)
+**Author:** Kyell Jensen (dev@kyelljensen.de)
 
 Agents read and change a Zotero library through the one interface Zotero
 documents for that: its [local API](https://www.zotero.org/support/dev/web_api/v3/local_api)
