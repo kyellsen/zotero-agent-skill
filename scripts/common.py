@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 # The repository root, resolved from this file's location. Every script imports
@@ -90,3 +91,53 @@ def fmt_duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     secs = seconds % 60
     return f"{minutes}m {secs:.1f}s"
+
+
+def workspace_members() -> list[Path]:
+    """The directories of this uv workspace's Python members, in POSIX order.
+
+    Reads ``[tool.uv.workspace]`` (``members`` minus ``exclude``) from the
+    root ``pyproject.toml`` so a monorepo with members outside ``packages/``
+    (such as ``services/*``) is discovered everywhere: ``scripts/tiers.py``
+    for its test directories and ``scripts/check.py`` for ``ty`` and docs
+    checks. Matches ``uv``'s own rule: a matched directory without a
+    ``pyproject.toml`` is not a Python workspace member. Falls back to
+    ``packages/*`` where no ``[tool.uv.workspace]`` table is declared.
+    """
+    pyproject = PROJECT_ROOT / "pyproject.toml"
+    if pyproject.is_file():
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        workspace = data.get("tool", {}).get("uv", {}).get("workspace")
+        if isinstance(workspace, dict):
+            raw_members = workspace.get("members")
+            if isinstance(raw_members, list):
+                member_patterns = [
+                    m.rstrip("/") for m in raw_members if isinstance(m, str) and m.strip()
+                ]
+                raw_exclude = workspace.get("exclude", [])
+                exclude_patterns = (
+                    [e.rstrip("/") for e in raw_exclude if isinstance(e, str) and e.strip()]
+                    if isinstance(raw_exclude, list)
+                    else []
+                )
+                excluded = {
+                    path.resolve()
+                    for pattern in exclude_patterns
+                    for path in PROJECT_ROOT.glob(pattern)
+                }
+                seen: dict[Path, Path] = {}
+                for pattern in member_patterns:
+                    for path in PROJECT_ROOT.glob(pattern):
+                        if not path.is_dir() or not (path / "pyproject.toml").is_file():
+                            continue
+                        resolved = path.resolve()
+                        if resolved not in excluded and resolved not in seen:
+                            seen[resolved] = path
+                return sorted(
+                    seen.values(),
+                    key=lambda p: p.relative_to(PROJECT_ROOT).as_posix(),
+                )
+    return sorted(
+        (path for path in PROJECT_ROOT.glob("packages/*") if path.is_dir()),
+        key=lambda p: p.relative_to(PROJECT_ROOT).as_posix(),
+    )

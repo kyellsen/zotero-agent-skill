@@ -21,6 +21,25 @@
 set -euo pipefail
 export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
 
+# Skip the gate and tests when pushing tags only (e.g. `git push origin v1.2.3`):
+# a release tag points at a commit already verified on its branch. Any push that
+# also moves a branch (`git push --follow-tags`), or a manual run with empty
+# stdin, runs the full hook as usual.
+saw_ref=false
+only_tags=true
+while read -r local_ref _local_oid remote_ref _remote_oid; do
+  [ -n "${local_ref:-}" ] || continue
+  saw_ref=true
+  case "$remote_ref" in
+    refs/tags/*) ;;
+    *) only_tags=false ;;
+  esac
+done
+if [ "$saw_ref" = true ] && [ "$only_tags" = true ]; then
+  echo "Skipping pre-push checks for tag-only push."
+  exit 0
+fi
+
 cd "$(git rev-parse --show-toplevel)"
 just check
 exec just test

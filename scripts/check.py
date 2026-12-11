@@ -20,6 +20,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from glob import translate
 from pathlib import Path
 from types import ModuleType
 from urllib.parse import unquote
@@ -35,7 +36,7 @@ from stacks import (
     web_scripts,
 )
 
-from common import PROJECT_ROOT
+from common import PROJECT_ROOT, workspace_members
 from runner import Stage, run_gate, work
 
 # The project's own stages, read from scripts/project_checks.py when it is
@@ -56,8 +57,8 @@ except ImportError:  # generated before the hook existed, or deliberately absent
 
 SRC = PROJECT_ROOT / "src"
 # A monorepo has no src/ of its own: each member of its uv workspace carries
-# one, packages/<name>/src/.
-MEMBER_SRCS = sorted(PROJECT_ROOT.glob("packages/*/src"))
+# one, <member>/src/ (discovered from [tool.uv.workspace] in pyproject.toml).
+MEMBER_SRCS = [member / "src" for member in workspace_members() if (member / "src").is_dir()]
 PUBLICATION = PROJECT_ROOT / "publication"
 GITHUB = PROJECT_ROOT / ".github"
 
@@ -311,6 +312,129 @@ def check_license_file() -> None:
         print("  the canonical MIT or Apache-2.0 text comes from a fresh render of the")
         print("  template with --data license=MIT (or Apache-2.0)")
         sys.exit(1)
+
+
+# An e-mail address belongs in few repositories -- infrastructure that manages
+# mailboxes, a page with a contact on it -- and there it is a decision. So every
+# one in a file git reads needs an approval in scripts/project_checks.py, each
+# with its reason: MAIL_ADDRESSES for an address or every address of a domain
+# ("*@domain"), MAIL_ADDRESS_PATHS for files that are full of them by nature.
+# The stage knows no address of its own, so it is the same check in CI and on
+# anybody's machine.
+MAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# Nobody's mailbox: the domains RFC 2606 and RFC 6761 reserve for examples, a
+# host on the local network (`pi@host.local`), and GitHub's commit addresses.
+MAIL_RESERVED_DOMAINS = (
+    "example.com",
+    "example.org",
+    "example.net",
+    "example",
+    "invalid",
+    "test",
+    "localhost",
+    "local",
+    "users.noreply.github.com",
+)
+# `git@github.com:owner/repo` is a remote, and no-reply senders take no mail.
+MAIL_NO_MAILBOX = frozenset({"git", "noreply", "no-reply"})
+# `logo@2x.png` has the shape of an address and is a file.
+MAIL_FILE_SUFFIXES = frozenset(
+    {"png", "jpg", "jpeg", "webp", "gif", "avif", "svg", "ico", "pdf", "css", "js", "ts", "json"}
+)
+MAIL_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "node_modules",
+        "_workspace",
+        ".tmp",
+        ".gate_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        "dist",
+        ".astro",
+        "target",
+    }
+)
+MAIL_SKIP_FILES = frozenset({"uv.lock", "Cargo.lock", "pnpm-lock.yaml"})
+MAIL_MAX_BYTES = 2_000_000
+MAIL_ADDRESSES: dict[str, str] = dict(getattr(project, "MAIL_ADDRESSES", {}))
+MAIL_ADDRESS_PATHS: dict[str, str] = dict(getattr(project, "MAIL_ADDRESS_PATHS", {}))
+
+
+def _mail_files() -> list[str]:
+    """Return the files a commit could carry: tracked, or new and not ignored."""
+    listed = subprocess.run(
+        ["git", "-C", str(PROJECT_ROOT), "ls-files", "-z", "-co", "--exclude-standard"],
+        capture_output=True,
+        check=False,
+    )
+    if listed.returncode == 0:
+        return sorted(name for name in listed.stdout.decode().split("\0") if name)
+    # No repository yet: everything but the caches.
+    names: list[str] = []
+    for root, dirs, files in os.walk(PROJECT_ROOT):
+        dirs[:] = [d for d in dirs if d not in MAIL_SKIP_DIRS]
+        names += [(Path(root) / name).relative_to(PROJECT_ROOT).as_posix() for name in files]
+    return sorted(names)
+
+
+def _is_mailbox(address: str) -> bool:
+    """Tell an address somebody reads from what merely has the shape of one."""
+    local, _, domain = address.rpartition("@")
+    if local in MAIL_NO_MAILBOX or domain.rsplit(".", 1)[-1] in MAIL_FILE_SUFFIXES:
+        return False
+    return not any(domain == d or domain.endswith(f".{d}") for d in MAIL_RESERVED_DOMAINS)
+
+
+def check_mail_addresses() -> None:
+    """Fail on an e-mail address the project has not approved."""
+    unreasoned = sorted(
+        entry
+        for entry, reason in (MAIL_ADDRESSES | MAIL_ADDRESS_PATHS).items()
+        if not reason.strip()
+    )
+    approved = {entry.lower() for entry in MAIL_ADDRESSES}
+    approved_paths = [
+        re.compile(translate(g, recursive=True, include_hidden=True)) for g in MAIL_ADDRESS_PATHS
+    ]
+    findings: list[str] = []
+    for rel in _mail_files():
+        path = PROJECT_ROOT / rel
+        if path.name in MAIL_SKIP_FILES or any(pattern.match(rel) for pattern in approved_paths):
+            continue
+        try:
+            if not path.is_file() or path.stat().st_size > MAIL_MAX_BYTES:
+                continue
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw[:8192]:
+            continue
+        for lineno, line in enumerate(raw.decode("utf-8", errors="ignore").splitlines(), start=1):
+            for match in MAIL_PATTERN.finditer(line):
+                address = match.group().lower()
+                if not _is_mailbox(address):
+                    continue
+                if address in approved or f"*@{address.rpartition('@')[2]}" in approved:
+                    continue
+                findings.append(f"{rel}:{lineno}: {address}")
+    if not findings and not unreasoned:
+        return
+    if findings:
+        print("e-mail addresses nobody approved:")
+        for finding in findings:
+            print(f"  {finding}")
+        print("  fix: take the address out. Where it belongs in the repository, approve it")
+        print("  in scripts/project_checks.py, with the reason as the value:")
+        print('    MAIL_ADDRESSES = {"name@domain": "why", "*@domain": "why"}')
+        print('    MAIL_ADDRESS_PATHS = {"inventory/**": "why"}   # files full of them')
+    if unreasoned:
+        print("approvals without a reason in scripts/project_checks.py:")
+        for entry in unreasoned:
+            print(f"  {entry}")
+    sys.exit(1)
 
 
 def _adr_header(path: Path) -> str:
@@ -570,6 +694,32 @@ def make_cmd_runner(cmd: list[str], allowed_codes: set[int] | None = None) -> Ca
     return CommandStage(cmd, allowed_codes or {0})
 
 
+def check_dependencies() -> None:
+    """Hold each package's declared dependencies against its imports (deptry).
+
+    A project with a package of its own is one run over src/ and scripts/,
+    which import on the same `dependencies`. A workspace root declares none:
+    each member is read with its own pyproject.toml and its src/ alone, since
+    scripts/ run on the root's dev group there. An exception is a line under
+    [tool.deptry.per_rule_ignores] in the pyproject.toml that was read.
+    """
+    runs: list[list[str]] = []
+    if SRC.is_dir() or not MEMBER_SRCS:
+        roots = [name for name in ("src", "scripts") if (PROJECT_ROOT / name).is_dir()]
+        if roots:
+            runs.append(roots)
+    else:
+        for src in MEMBER_SRCS:
+            member = src.parent.relative_to(PROJECT_ROOT)
+            runs.append([str(member / "src"), "--config", str(member / "pyproject.toml")])
+    failed = False
+    for args in runs:
+        result = subprocess.run(["uv", "run", "deptry", *args], cwd=PROJECT_ROOT)
+        failed = failed or result.returncode != 0
+    if failed:
+        sys.exit(1)
+
+
 def project_stage(entry: tuple[str, Callable[[], int | None]] | Stage) -> Stage:
     """A project stage as a Stage: group "project" and no inputs, unless it says."""
     if isinstance(entry, Stage):
@@ -591,10 +741,12 @@ def stages() -> list[Stage]:
         Stage("Agent Files", check_agent_files, "repo"),
         Stage("Copier Source", check_copier_source, "repo"),
         Stage("License File", check_license_file, "repo"),
+        Stage("Mail Addresses", check_mail_addresses, "repo"),
         *docs_stage,
         *project_stages,
         # Always run: the lock is part of every key, so this stage guards them.
         Stage("Lock-File Check", make_cmd_runner(["uv", "lock", "--check"]), "python"),
+        Stage("Dependencies", check_dependencies, "python", inputs=PYTHON_INPUTS),
         Stage(
             "Ruff Format Check",
             make_cmd_runner(["uv", "run", "ruff", "format", "--check", "."]),
