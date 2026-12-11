@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: v8.8.3
+_commit: v8.11.0
 _src_path: /home/kyellsen/code/_templates/copier_repo
 description: 'Zotero for agents: the pyzotero MCP server, a launcher that starts Zotero
     on demand, and bulk processing of a local library'

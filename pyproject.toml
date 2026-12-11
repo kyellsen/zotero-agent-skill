@@ -12,6 +12,7 @@ dependencies = [
     # arrives as a commit that names it, never with a lock refresh.
     "pyzotero[cli,mcp]==1.17.0",
     "pydantic>=2.0",  # the bulk file's schema
+    "click>=8.1",  # the command line; pyzotero's CLI brings it anyway
 ]
 
 [project.scripts]
@@ -24,11 +25,15 @@ dev = [
     # minor releases, and this template ships pre-formatted files. An open upper
     # bound would turn every generated project red on the next ruff release.
     "ruff>=0.17,<0.18",
-    # The gate's type checker. Pinned to one release until ty's 1.0: its
-    # findings still change from one release to the next, and a new finding on
-    # unchanged code is no reason the commit caused. A newer ty is a commit of
-    # its own, made by hand.
-    "ty==0.0.98",
+    # The gate's type checker. Pinned to one release: its findings can change
+    # between releases, and a new finding on unchanged code is no reason the
+    # commit caused. A newer ty is a commit of its own, made by hand.
+    "ty==1.2.0",
+    # The gate's "Dependencies" stage: what pyproject.toml declares against
+    # what the code imports. Pinned to a minor range like ruff: a minor release
+    # adds rules, and a new finding on unchanged code is no reason the commit
+    # caused.
+    "deptry>=0.25,<0.26",
     "pytest>=8.0",
     # The test tooling the tiers rely on: a hard per-test timeout (the unit
     # tier's "under a second" is checked, not hoped), xdist for a parallel run

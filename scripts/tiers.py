@@ -59,7 +59,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, NoReturn
 
-from common import PROJECT_ROOT, print_error, print_header
+from common import PROJECT_ROOT, print_error, print_header, workspace_members
 
 # The tiers in ladder order, named as the recipes name them (just test-<tier>),
 # with the directory and marker each runs.
@@ -150,14 +150,19 @@ def base_timeout(table: dict[str, Any]) -> float | None:
 
 
 def tier_paths(tier: str) -> list[str]:
-    """The tier's test directories: tests/<dir>, or every member's in a monorepo."""
+    """The tier's test directories: tests/<dir>, and every workspace member's."""
     name = TIER_DIR[tier]
-    return [
-        path.relative_to(PROJECT_ROOT).as_posix()
-        for pattern in (f"tests/{name}", f"packages/*/tests/{name}")
-        for path in sorted(PROJECT_ROOT.glob(pattern))
-        if path.is_dir()
+    candidates = [PROJECT_ROOT / "tests" / name] + [
+        member / "tests" / name for member in workspace_members()
     ]
+    seen: list[str] = []
+    for path in candidates:
+        if not path.is_dir():
+            continue
+        rel = path.relative_to(PROJECT_ROOT).as_posix()
+        if rel not in seen:
+            seen.append(rel)
+    return seen
 
 
 def run_pytest(tier: str, paths: list[str]) -> int:
