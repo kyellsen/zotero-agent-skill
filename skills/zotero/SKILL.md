@@ -32,9 +32,9 @@ and `pyzotero` stand for that.
 
 ## If Zotero is not running
 
-The MCP server starts Zotero itself, and so does every `zotero-agent` command.
-A cold start takes longer than an MCP client waits, so the first tool calls
-after one may fail with a connection error: wait a few seconds and call again.
+The MCP server starts Zotero itself at its first tool call, and so does every
+`zotero-agent` command; that call waits for Zotero, up to 45 s. Should it still
+fail with a connection error, wait a few seconds and call again.
 `zotero-agent start` waits until the API answers; `zotero-agent status` reports
 `local_api` and `write_key`.
 

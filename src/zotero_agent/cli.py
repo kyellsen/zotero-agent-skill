@@ -17,14 +17,15 @@ from typing import Any
 
 import click
 
-from zotero_agent import app, bulk, client, config, keys
+from zotero_agent import app, bulk, client, config, keys, relay
 
 APP_NAME = "zotero-agent-skill"
 MCP_WAIT_FLAG = "--zotero-wait"
-# An MCP client gives a server a limited time to start. Zotero needs longer
-# than that on a cold start, so the launcher waits this long at most and then
-# serves anyway: the first calls fail with a clear message until Zotero is up.
-MCP_WAIT_S = 20.0
+# The MCP server starts Zotero at the first tool call (relay.py has why) and
+# waits this long for its API; the call then goes ahead either way and fails
+# with a clear message if Zotero is still not up. A harness waits far longer
+# for a tool call than for a server to start.
+MCP_WAIT_S = 45.0
 
 START_MESSAGES = {
     app.Start.UP: "Zotero's local API is up.",
@@ -141,10 +142,10 @@ def keys_regenerate(item_keys: tuple[str, ...], wait: float) -> None:
 
 
 def mcp_main() -> None:
-    """Start Zotero if it is closed, then run pyzotero's MCP server.
+    """Run pyzotero's MCP server; start Zotero at the first tool call.
 
     Every argument goes to ``pyzotero-mcp`` except ``--zotero-wait SECONDS``,
-    which sets how long to wait for Zotero before serving.
+    which sets how long that first call waits for Zotero.
     """
     args = sys.argv[1:]
     wait_s = MCP_WAIT_S
@@ -152,9 +153,14 @@ def mcp_main() -> None:
         at = args.index(MCP_WAIT_FLAG)
         wait_s = float(args[at + 1])
         del args[at : at + 2]
-    # stdout belongs to the MCP protocol: every word of ours goes to stderr.
-    outcome = app.ensure_running(has_display=config.has_display(), wait_s=wait_s)
-    print(START_MESSAGES[outcome], file=sys.stderr)
+
+    def before_call() -> bool:
+        # stdout belongs to the MCP protocol: every word of ours goes to stderr.
+        outcome = app.ensure_running(has_display=config.has_display(), wait_s=wait_s)
+        print(START_MESSAGES[outcome], file=sys.stderr, flush=True)
+        return outcome.ok
+
+    relay.hook_stdin(before_call)
     from pyzotero.mcp_server import main as serve
 
     sys.argv = [sys.argv[0], *args]

@@ -10,8 +10,8 @@ on `localhost:23119`, which writes too since Zotero 10. The client, its
 command line and its MCP server are [pyzotero](https://pyzotero.readthedocs.io/)'s.
 This repository pins pyzotero and adds what it leaves out:
 
-- **a launcher** — `zotero-mcp` starts Zotero when its API is down, then runs
-  pyzotero's MCP server;
+- **a launcher** — `zotero-mcp` runs pyzotero's MCP server and starts Zotero
+  at the first tool call, when its API is down;
 - **bulk changes** — `zotero-agent bulk` applies a file of field changes with a
   dry run and a stale check, one request per item;
 - **citation keys** — `zotero-agent keys regenerate` has Better BibTeX build a
@@ -48,9 +48,14 @@ uv run --project ~/code/infra/zotero-agent-skill zotero-mcp --enable-writes
 
 Without `--enable-writes` the server only reads. `--enable-deletes` is left
 out on purpose: `merge_items` and `{"deleted": 1}` move items to Zotero's
-trash, which can be undone. `--zotero-wait SECONDS` (default 20) is this
-repository's own flag: how long to wait for a Zotero it had to start; every
-other argument goes to `pyzotero-mcp`. `just serve` runs it by hand.
+trash, which can be undone. `--zotero-wait SECONDS` (default 45) is this
+repository's own flag: how long the first tool call waits for a Zotero it had
+to start; every other argument goes to `pyzotero-mcp`. `just serve` runs it by
+hand.
+
+The server starts without Zotero and lists its tools: a harness starts it with
+every session, and most never call it. Zotero is started before the first tool
+call reaches pyzotero (`src/zotero_agent/relay.py`).
 
 On Kyell's machines `linux_aurora_dx` registers the server and links the skill.
 
