@@ -1,16 +1,23 @@
 """The test tiers' settings, read from ``[tool.tiers]`` in pyproject.toml.
 
-Called by: just ci-push (``push``), just test-unit, test-int, test-system and
-test (``pytest <tier>... [-- <path>...]``) -- the one place a tier's pytest
-command line is built.
+Called by: just ci-push (``push``), ci-rest (``rest``), every test verb
+(``select <tier>,...`` and ``pytest <tier>... [-- <path>...]``) -- the one
+place a tier's pytest command line is built and the one place that decides
+which tiers a change needs -- and scripts/proof.py, which plans the
+workflow's full job with it.
 
 pyproject.toml is the project's to extend -- an update 3-way merges it -- so
 what a project decides about its tiers lives there, and the justfile and the
 workflow that read it stay the template's:
 
     [tool.tiers]
-    push = ["unit", "int", "system"]   the tiers the GitHub run on push and
-                                       pull request executes after the gate
+    push = ["unit"]                    the tiers the workflow's fast job runs
+                                       after the gate; every other tier is the
+                                       full job's, which a local proof skips
+
+    [tool.tiers.paths]                 which tiers a changed path needs
+    unit = ["src/**", "tests/unit/**"] a glob from the repository root, `**`
+    none = ["**/*.md"]                 across directories; `none` needs no tier
 
     [tool.tiers.unit]                  also .int and .system, each optional
     workers = 1                        pytest-xdist processes; 1 runs in one
@@ -27,11 +34,28 @@ workflow that read it stay the template's:
 A project without the table gets the defaults, which are what the template did
 before the table existed: every tier on every run, each in one process.
 
+**A change selects its tiers.** With TIERS_BASE set to a commit, a verb runs
+only the tiers that [tool.tiers.paths] assigns to the paths changed between it
+and HEAD (TIERS_HEAD). A path no glob names selects every tier -- an unknown
+file proves nothing about what it breaks -- and so does a base git cannot
+read, an all-zero one (a new branch) and a release tag (GITHUB_REF
+refs/tags/...), which always runs everything. Without TIERS_BASE nothing is
+narrowed. `just push` sets it to the upstream, the workflow to the commit
+before the push or the pull request's base, so both pick the same tiers.
+
+**The worker budget.** TIERS_MAX_WORKERS caps every tier's workers, "auto"
+included, for a caller that runs several test suites at once (fleet,
+workpack): 21 clones that each took every core put a load of 65 on 16 cores.
+
 **More than one worker.** `-n` goes on this command line and never into addopts
 or PYTEST_ADDOPTS, where a test that starts a pytest of its own would inherit
-it. Workers share the cores, so the per-test timeout is stretched by
-TIMEOUT_FACTOR = max(1, 2 * workers / CPUs) -- exported as TIERS_TIMEOUT_FACTOR
-for a conftest or plugin that keeps budgets of its own -- and each worker's
+it. Workers share the cores with each other and with whatever else the machine
+runs, so the per-test timeout is stretched by the larger of 2 * workers / CPUs
+and (load + workers) / CPUs, the one-minute load average taken at the start,
+never below a TIERS_TIMEOUT_FACTOR the caller set. The factor is exported as
+TIERS_TIMEOUT_FACTOR for a conftest or plugin that keeps budgets of its own --
+a test that times itself against a limit multiplies the limit by it -- and
+each worker's
 native thread pools (BLAS/OpenMP, Rayon, Polars) are capped at CPUs / workers
 unless the environment already sets them. `TIERS_WORKERS=1 just test` runs every
 tier in one process, for a debugger or a bisect.
@@ -56,7 +80,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NoReturn
 
 from common import PROJECT_ROOT, print_error, print_header, workspace_members
@@ -67,6 +91,7 @@ TIERS = ("unit", "int", "system")
 TIER_DIR = {"unit": "unit", "int": "integration", "system": "system"}
 NO_TEST_SELECTED = 5  # pytest's exit code when nothing was collected or selected
 TIER_KEYS = {"workers", "dist", "timeout", "args"}
+PATH_KEYS = (*TIERS, "none")
 DIST_MODES = ("load", "loadscope", "loadfile", "loadgroup", "worksteal")
 
 # The native thread pools a test process may start, one per worker otherwise
@@ -149,6 +174,37 @@ def base_timeout(table: dict[str, Any]) -> float | None:
     return None
 
 
+def positive(value: str | None, name: str) -> float | None:
+    """An environment number above zero, or None when unset."""
+    if not value:
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        number = 0.0
+    if number <= 0:
+        print_error(f"{name}={value} -- a number above zero")
+        sys.exit(2)
+    return number
+
+
+def timeout_factor(workers: int, cpus: int, floor: float | None) -> float:
+    """How much slower a test may run here than alone on an idle machine.
+
+    Workers share the cores (2 * workers / CPUs, as before), and so do the
+    other processes the load average counts, a second suite included. Taken
+    once at the start, rounded up to a tenth; never below the caller's floor.
+    """
+    try:
+        load = os.getloadavg()[0]
+    except OSError:
+        load = 0.0
+    factor = max(1.0, floor or 1.0, (load + workers) / cpus)
+    if workers > 1:
+        factor = max(factor, 2 * workers / cpus)
+    return math.ceil(factor * 10) / 10
+
+
 def tier_paths(tier: str) -> list[str]:
     """The tier's test directories: tests/<dir>, and every workspace member's."""
     name = TIER_DIR[tier]
@@ -170,10 +226,14 @@ def run_pytest(tier: str, paths: list[str]) -> int:
     table = tier_settings(tier)
     marker = TIER_DIR[tier]
     cpus = os.process_cpu_count() or 1
-    override = os.environ.get("TIERS_WORKERS")  # noqa: TID251 -- this script starts the test run
+    environ = os.environ  # noqa: TID251 -- this script starts the test run
+    override = environ.get("TIERS_WORKERS")
     wanted = table.get("workers", 1) if not override else int(override)
-    workers = max(1, min(cpus if wanted == "auto" else int(wanted), cpus))
-    factor = max(1.0, 2 * workers / cpus) if workers > 1 else 1.0
+    budget = positive(environ.get("TIERS_MAX_WORKERS"), "TIERS_MAX_WORKERS") or cpus
+    workers = max(1, min(cpus if wanted == "auto" else int(wanted), cpus, int(budget)))
+    factor = timeout_factor(
+        workers, cpus, positive(environ.get("TIERS_TIMEOUT_FACTOR"), "TIERS_TIMEOUT_FACTOR")
+    )
 
     cmd = [*pytest_command(), *paths, "-m", marker, "-q", "-rs", "--strict-markers"]
     env = dict(os.environ)  # noqa: TID251 -- the test run's environment, set up here
@@ -294,6 +354,82 @@ def run_narrowed(tiers: list[str], targets: list[str]) -> None:
         sys.exit(1)
 
 
+def rest_tiers() -> list[str]:
+    """The tiers the push run leaves to the full job, in ladder order."""
+    push = push_tiers()
+    return [tier for tier in TIERS if tier not in push]
+
+
+def path_table() -> dict[str, list[str]] | None:
+    """[tool.tiers.paths], checked; None when the project has none."""
+    table = settings().get("paths")
+    if table is None:
+        return None
+    if not isinstance(table, dict):
+        fail("paths is not a table")
+    for key, globs in table.items():
+        if key not in PATH_KEYS:
+            fail(f"paths has {key} -- the keys are {', '.join(PATH_KEYS)}")
+        if not isinstance(globs, list) or not all(isinstance(g, str) for g in globs):
+            fail(f"paths.{key} must be a list of globs")
+    return table
+
+
+def changed_paths() -> tuple[list[str] | None, str]:
+    """The paths changed since TIERS_BASE, or None and why every tier runs."""
+    environ = os.environ  # noqa: TID251 -- the caller names the commits here
+    base = environ.get("TIERS_BASE", "").strip()
+    head = environ.get("TIERS_HEAD", "").strip() or "HEAD"
+    if environ.get("GITHUB_REF", "").startswith("refs/tags/"):
+        return None, "a release tag runs every tier"
+    if not base:
+        return None, ""
+    if not base.strip("0"):
+        return None, "a new branch has no base to compare with"
+    result = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", base, head],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        return None, f"git cannot compare {base[:12]} with {head}"
+    return [line for line in result.stdout.splitlines() if line], f"since {base[:12]}"
+
+
+def select(candidates: list[str]) -> list[str]:
+    """The candidates the changed paths need; reasons go to stderr."""
+    paths, why = changed_paths()
+    table = path_table() if paths is not None else None
+    if paths is not None and table is None:
+        why = "no [tool.tiers.paths], so every change runs every tier"
+    if paths is None or table is None:
+        if why:
+            print(f"→ tiers: {why}", file=sys.stderr)
+        return candidates
+    chosen: set[str] = set()
+    for path in paths:
+        keys = [
+            k for k, globs in table.items() if any(PurePosixPath(path).full_match(g) for g in globs)
+        ]
+        if not keys:
+            print(
+                f"→ tiers: {path} matches no glob in [tool.tiers.paths], every tier runs",
+                file=sys.stderr,
+            )
+            return candidates
+        chosen.update(k for k in keys if k != "none")
+    picked = [tier for tier in candidates if tier in chosen]
+    left = [tier for tier in candidates if tier not in chosen]
+    print(
+        f"→ tiers: {len(paths)} paths changed {why}; "
+        f"run {', '.join(picked) or 'none'}" + (f", skip {', '.join(left)}" if left else ""),
+        file=sys.stderr,
+    )
+    return picked
+
+
 def pytest_command() -> list[str]:
     """The venv's pytest, the one `uv run` resolved for this script."""
     script = Path(sys.executable).with_name("pytest")
@@ -305,6 +441,14 @@ def main() -> None:
     if args == ["push"]:
         print(" ".join(push_tiers()))
         return
+    if args == ["rest"]:
+        print(" ".join(rest_tiers()))
+        return
+    if len(args) == 2 and args[0] == "select":
+        wanted = [tier for tier in args[1].split(",") if tier]
+        if wanted and set(wanted) <= set(TIERS):
+            print(" ".join(select([tier for tier in TIERS if tier in wanted])))
+            return
     if args[:1] == ["pytest"]:
         rest = args[1:]
         split = rest.index("--") if "--" in rest else len(rest)
@@ -316,7 +460,10 @@ def main() -> None:
                 for tier in tiers:
                     run_tier(tier)
             return
-    print(f"usage: tiers.py push | tiers.py pytest {{{'|'.join(TIERS)}}}... [-- <path>...]")
+    print(
+        "usage: tiers.py push | rest | select <tier>,... "
+        f"| pytest {{{'|'.join(TIERS)}}}... [-- <path>...]"
+    )
     sys.exit(2)
 
 

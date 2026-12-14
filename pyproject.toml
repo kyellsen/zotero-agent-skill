@@ -20,7 +20,10 @@ zotero-agent = "zotero_agent.cli:main"
 zotero-mcp = "zotero_agent.cli:mcp_main"
 
 [dependency-groups]
-dev = [
+# The template's tools: the gate, the test tiers and their plugins. A template
+# update moves these pins, and they are the only lines in this table it moves;
+# a project leaves this group as it is and puts its own tools under `dev`.
+gate = [
     # Pinned to a minor range on purpose: `ruff format` output changes between
     # minor releases, and this template ships pre-formatted files. An open upper
     # bound would turn every generated project red on the next ruff release.
@@ -46,6 +49,13 @@ dev = [
     # minor range like ruff: a minor release adds audits, and a new finding on
     # an unchanged workflow is no reason the commit caused.
     "zizmor>=1.32,<1.33",
+]
+# The development group `uv sync` installs (uv's default). The first line
+# brings the template's tools; what follows it is the project's own -- a
+# stub package, a profiler. The template renders this list once and never
+# changes it again, so an update cannot conflict with what a project adds.
+dev = [
+    {include-group = "gate"},
 ]
 
 [tool.uv]
@@ -158,12 +168,24 @@ filterwarnings = [
     "ignore::PendingDeprecationWarning:matplotlib.*",
 ]
 
-# The test tiers' settings, read by scripts/tiers.py. `push` names the tiers the
-# GitHub run on push and pull request executes after the gate (`just ci-push`);
-# a manual run of the workflow and `just ci` run every tier. Leave out a tier
-# that outgrows the run's 15 minutes -- a system tier on a database.
+# The test tiers' settings, read by scripts/tiers.py, which explains each key.
+# `push` names the tiers the workflow's fast job runs after the gate (`just
+# ci-push`) on every push and pull request; every other tier is the full job's
+# (`just ci-rest`), which a commit `just push` proved skips. `paths` says which
+# tiers a changed path needs, as globs from the repository root; a path no glob
+# names runs every tier, so the table narrows only what it knows.
 [tool.tiers]
-push = ["unit", "int", "system"]
+push = ["unit"]
+
+[tool.tiers.paths]
+none = ["**/*.md"]
+
+# The unit tier on every core, at most TIERS_MAX_WORKERS where a caller running
+# several suites at once sets that budget; the per-test timeout stretches with
+# the workers and the machine's load (scripts/tiers.py). A suite that is not
+# safe to run in parallel says `workers = 1` here, with its reason.
+[tool.tiers.unit]
+workers = "auto"
 
 [tool.coverage.run]
 source = ["src/zotero_agent"]

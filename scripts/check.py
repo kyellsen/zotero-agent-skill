@@ -321,7 +321,16 @@ def check_license_file() -> None:
 # ("*@domain"), MAIL_ADDRESS_PATHS for files that are full of them by nature.
 # The stage knows no address of its own, so it is the same check in CI and on
 # anybody's machine.
-MAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# A local part never begins right behind a backslash: in `"...\n@pytest.mark"`
+# the `n` belongs to the escape, and in `"...\nname@domain"` the address is
+# `name@domain`.
+MAIL_PATTERN = re.compile(
+    r"(?<!\\)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
+)
+# A configure-style placeholder (`@VERSION@`, `@PROJECT_NAME@`) is taken out of
+# the line before it is read, so its closing `@` is nobody's address. Its name
+# holds no dot, so it never swallows the domain of a real address beside it.
+MAIL_PLACEHOLDER = re.compile(r"@[A-Za-z_][A-Za-z0-9_]*@")
 # Nobody's mailbox: the domains RFC 2606 and RFC 6761 reserve for examples, a
 # host on the local network (`pi@host.local`), and GitHub's commit addresses.
 MAIL_RESERVED_DOMAINS = (
@@ -413,7 +422,7 @@ def check_mail_addresses() -> None:
         if b"\x00" in raw[:8192]:
             continue
         for lineno, line in enumerate(raw.decode("utf-8", errors="ignore").splitlines(), start=1):
-            for match in MAIL_PATTERN.finditer(line):
+            for match in MAIL_PATTERN.finditer(MAIL_PLACEHOLDER.sub(" ", line)):
                 address = match.group().lower()
                 if not _is_mailbox(address):
                     continue

@@ -163,6 +163,11 @@ test *paths:
 # test-<tier>-local hook, its pytest, its Rust and web tests. With paths one
 # tiers.py call runs the tiers' Python tests under them, so that it can fail
 # the call when no tier ran a test.
+#
+# With TIERS_BASE set to a commit -- `just push` sets the upstream, the
+# workflow the commit before the push -- a verb without paths runs only the
+# tiers [tool.tiers.paths] assigns to what changed since then; a path no glob
+# names runs every tier (scripts/tiers.py, "A change selects its tiers").
 [positional-arguments]
 _tiers tiers *paths:
     #!/usr/bin/env bash
@@ -170,6 +175,9 @@ _tiers tiers *paths:
     IFS=, read -ra tiers <<<"$1"
     shift
     if [ $# -gt 0 ]; then exec uv run python scripts/tiers.py pytest "${tiers[@]}" -- "$@"; fi
+    if [ -n "${TIERS_BASE:-}" ]; then
+      read -ra tiers <<<"$(uv run python scripts/tiers.py select "$(IFS=,; echo "${tiers[*]}")")"
+    fi
     for tier in "${tiers[@]}"; do
       if just --show "test-$tier-local" >/dev/null 2>&1; then just "test-$tier-local"; fi
       uv run python scripts/tiers.py pytest "$tier"
@@ -190,19 +198,35 @@ test-all: test-unit test-int test-system
 [group('release')]
 ci: (check "--full") test-all
 
-# The GitHub run on push and pull request is `ci-push`; a manual run of the
-# workflow (workflow_dispatch) is `ci`. They differ only where the project says
-# so: `push` in [tool.tiers] in pyproject.toml names the tiers ci-push runs,
-# every tier by default. A tier that outgrows the run's 15 minutes -- a system
-# tier on a database -- is left out there and still runs on demand and here.
+# The workflow splits `ci` in two jobs. `fast` runs `ci-push` on every push
+# and pull request: the gate and the tiers `push` in [tool.tiers] names, the
+# unit tier by default, in a few minutes. `full` runs `ci-rest`, every other
+# tier, and only where no proof stands for the commit: `just push` below runs
+# `ci` here, pushes and marks the commit (scripts/proof.py), and GitHub skips
+# the full job for a marked commit. A release tag and a manual run always run
+# both. Together the two are `ci`, so a tier is in exactly one of them.
 
-# The push and pull-request run: the gate, then the tiers [tool.tiers] push names
+# The fast job: the gate, then the tiers [tool.tiers] push names
 [group('release')]
 ci-push: (check "--full")
     #!/usr/bin/env bash
     set -euo pipefail
     tiers=$(uv run python scripts/tiers.py push)
     for tier in $tiers; do just "test-$tier"; done
+
+# The full job: every tier ci-push leaves out
+[group('release')]
+ci-rest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tiers=$(uv run python scripts/tiers.py rest)
+    for tier in $tiers; do just "test-$tier"; done
+
+# Run ci on a clean tree, push (arguments go to git push) and mark the commit as proved
+[group('release')]
+[positional-arguments]
+push *args:
+    uv run python scripts/proof.py push "$@"
 
 # === Template ===
 # This repository updates from its copier template, release tag to release
