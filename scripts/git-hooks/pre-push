@@ -25,21 +25,41 @@ export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
 # a release tag points at a commit already verified on its branch. Any push that
 # also moves a branch (`git push --follow-tags`), or a manual run with empty
 # stdin, runs the full hook as usual.
+#
+# `just push` ran `just ci` on the commit it pushes and says so in CI_PROVEN;
+# a push of exactly that commit skips the hook rather than run it twice.
+#
+# One branch moved from a commit the remote had: TIERS_BASE is that commit, so
+# `just test` runs the tiers [tool.tiers.paths] assigns to the change, as the
+# workflow does (scripts/tiers.py). Anything else runs both tiers.
 saw_ref=false
 only_tags=true
-while read -r local_ref _local_oid remote_ref _remote_oid; do
+proven=${CI_PROVEN:+true}
+branches=0
+base=""
+while read -r local_ref local_oid remote_ref remote_oid; do
   [ -n "${local_ref:-}" ] || continue
   saw_ref=true
   case "$remote_ref" in
     refs/tags/*) ;;
-    *) only_tags=false ;;
+    *)
+      only_tags=false
+      branches=$((branches + 1))
+      base=$remote_oid
+      if [ "$local_oid" != "${CI_PROVEN:-}" ]; then proven=""; fi
+      ;;
   esac
 done
 if [ "$saw_ref" = true ] && [ "$only_tags" = true ]; then
   echo "Skipping pre-push checks for tag-only push."
   exit 0
 fi
+if [ "$saw_ref" = true ] && [ -n "$proven" ]; then
+  echo "Skipping pre-push checks: just push proved ${CI_PROVEN:0:12} a moment ago."
+  exit 0
+fi
 
 cd "$(git rev-parse --show-toplevel)"
 just check
+if [ "$branches" = 1 ] && [ -n "${base//0/}" ]; then export TIERS_BASE=$base; else unset TIERS_BASE; fi
 exec just test
