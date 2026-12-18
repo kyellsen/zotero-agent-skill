@@ -28,6 +28,13 @@ default:
 # === Setup ===
 alias s := setup
 
+# setup prepares this checkout and nothing outside it: the venv, the hooks
+# and, through `setup-local`, what the project builds or downloads into the
+# checkout or a cache (a frontend, Ansible collections). It never writes to a
+# server, an account or another repository -- every session, agent and fleet
+# runs it in a fresh clone. A deploy or a run against a live service is a
+# verb of its own in local.just (`just play all`), never part of setup.
+
 # Create the venv and install everything the project needs (web dependencies too)
 [group('setup')]
 setup:
@@ -164,8 +171,8 @@ test *paths:
 # tiers.py call runs the tiers' Python tests under them, so that it can fail
 # the call when no tier ran a test.
 #
-# With TIERS_BASE set to a commit -- `just push` sets the upstream, the
-# workflow the commit before the push -- a verb without paths runs only the
+# With TIERS_BASE set to a commit -- `just push` and the workflow set the
+# newest proved one (scripts/proof.py) -- a verb without paths runs only the
 # tiers [tool.tiers.paths] assigns to what changed since then; a path no glob
 # names runs every tier (scripts/tiers.py, "A change selects its tiers").
 [positional-arguments]
@@ -204,7 +211,10 @@ ci: (check "--full") test-all
 # tier, and only where no proof stands for the commit: `just push` below runs
 # `ci` here, pushes and marks the commit (scripts/proof.py), and GitHub skips
 # the full job for a marked commit. A release tag and a manual run always run
-# both. Together the two are `ci`, so a tier is in exactly one of them.
+# both. Together the two are `ci`, so a tier is in exactly one of them --
+# but for a tier [tool.tiers] workstation names: no runner can run it, so it
+# is in neither, `just push` alone proves it, and the plan at the end of
+# `fast` fails where a change needs it and the commit carries no mark.
 
 # The fast job: the gate, then the tiers [tool.tiers] push names
 [group('release')]

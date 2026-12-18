@@ -19,7 +19,9 @@ permissions:
   contents: read
 
 # A newer push to the same ref makes the run before it moot; a manual run is
-# a group of its own, so a push does not cancel the full run.
+# a group of its own, so a push does not cancel the full run. Cancelling is
+# safe on main too: the next run measures its change from the last proved
+# commit, not from the cancelled one (see `base` below).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -32,18 +34,21 @@ concurrency:
 # release tag and a manual run always run it. scripts/proof.py decides, at the
 # end of `fast`, so a skipped `full` costs no runner minute. Nothing here
 # depends on a required check: a private repository on GitHub Free has none.
+# A tier [tool.tiers] workstation names is no job's: no runner can run it, so
+# the plan fails where a change needs it and the commit carries no mark.
 #
-# TIERS_BASE is the commit the change is measured from: the pull request's
-# base, the commit before a branch push; empty on a tag or a manual run, which
-# narrow nothing. scripts/tiers.py reads it.
+# TIERS_BASE is the commit the change is measured from, and scripts/tiers.py
+# reads it. scripts/proof.py finds it at the start of `fast` and hands it to
+# `full`: the pull request's base; for a push the newest proved commit -- the
+# head of this workflow's last green run on the branch, or the commit before
+# the push where `just push` marked it --, never simply the commit before the
+# push, whose run may be red or cancelled; nothing on a tag or a manual run,
+# which narrow nothing.
 #
 # zizmor reads a workflow a tag triggers as a release and refuses its caches:
 # a cache a pull request wrote could poison what a release builds. This one
 # builds and publishes nothing, so the three caches carry an ignore with that
 # reason; a project that adds a release step to a tag run removes them first.
-env:
-  TIERS_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && github.event.before || '' }}
-
 # Every action is pinned by commit, its release in the comment: a tag can be
 # moved to other code, a commit cannot. Dependabot proposes the next release
 # (.github/dependabot.yml).
@@ -57,7 +62,10 @@ jobs:
     permissions:
       contents: read
       statuses: read
+      # actions: read for the base step, which looks up the last green run.
+      actions: read
     outputs:
+      base: ${{ steps.base.outputs.base }}
       full: ${{ steps.plan.outputs.full }}
     steps:
       # No step pushes, so the token is not left in .git/config for the
@@ -96,12 +104,24 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      - name: Find the commit the change is measured from (scripts/proof.py)
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: uv run python scripts/proof.py base >>"$GITHUB_OUTPUT"
+
       - name: Gate and push tiers (just ci-push)
+        env:
+          TIERS_BASE: ${{ steps.base.outputs.base }}
         run: just ci-push
 
       - name: Plan the full job (scripts/proof.py)
         id: plan
         env:
+          TIERS_BASE: ${{ steps.base.outputs.base }}
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -110,6 +130,9 @@ jobs:
   full:
     needs: fast
     if: needs.fast.outputs.full == 'true'
+    # The commit the fast job measured the change from, for every step here.
+    env:
+      TIERS_BASE: ${{ needs.fast.outputs.base }}
     runs-on: ubuntu-latest
     # Every tier the fast job leaves out, a system tier on a database included.
     timeout-minutes: 120
