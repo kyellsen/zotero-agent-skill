@@ -31,7 +31,7 @@ gate = [
     # The gate's type checker. Pinned to one release: its findings can change
     # between releases, and a new finding on unchanged code is no reason the
     # commit caused. A newer ty is a commit of its own, made by hand.
-    "ty==1.2.0",
+    "ty==1.4.0",
     # The gate's "Dependencies" stage: what pyproject.toml declares against
     # what the code imports. Pinned to a minor range like ruff: a minor release
     # adds rules, and a new finding on unchanged code is no reason the commit
@@ -48,7 +48,7 @@ gate = [
     # Audits .github/ (the workflow, Dependabot) in the gate, offline. Pinned to a
     # minor range like ruff: a minor release adds audits, and a new finding on
     # an unchanged workflow is no reason the commit caused.
-    "zizmor>=1.32,<1.33",
+    "zizmor>=1.33,<1.34",
 ]
 # The development group `uv sync` installs (uv's default). The first line
 # brings the template's tools; what follows it is the project's own -- a

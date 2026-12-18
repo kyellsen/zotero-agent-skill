@@ -28,7 +28,9 @@ GUIDE="docs/development/commit.md"
 # 'git commit --verbose' appends, then take the first non-empty line.
 BODY="$(sed -e '/^# ------------------------ >8 ------------------------$/,$d' \
             -e '/^#/d' "$MSG_FILE")"
-SUBJECT="$(printf '%s\n' "$BODY" | grep -m1 -v '^[[:space:]]*$' || true)"
+# A here-string, not a pipe: grep -m1 stops at the first line, and under
+# pipefail printf's broken pipe could turn a found subject into a failure.
+SUBJECT="$(grep -m1 -v '^[[:space:]]*$' <<<"$BODY" || true)"
 
 # git generates these itself; they are not ours to format.
 case "$SUBJECT" in

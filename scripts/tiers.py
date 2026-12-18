@@ -14,6 +14,12 @@ workflow that read it stay the template's:
     push = ["unit"]                    the tiers the workflow's fast job runs
                                        after the gate; every other tier is the
                                        full job's, which a local proof skips
+    workstation = ["system"]           tiers no GitHub runner can run (private
+                                       data, a database, hardware); none by
+                                       default. Never the full job's: the mark
+                                       of `just push` alone proves them, and
+                                       for a change that needs one and has no
+                                       mark the plan fails at once
 
     [tool.tiers.paths]                 which tiers a changed path needs
     unit = ["src/**", "tests/unit/**"] a glob from the repository root, `**`
@@ -40,8 +46,9 @@ and HEAD (TIERS_HEAD). A path no glob names selects every tier -- an unknown
 file proves nothing about what it breaks -- and so does a base git cannot
 read, an all-zero one (a new branch) and a release tag (GITHUB_REF
 refs/tags/...), which always runs everything. Without TIERS_BASE nothing is
-narrowed. `just push` sets it to the upstream, the workflow to the commit
-before the push or the pull request's base, so both pick the same tiers.
+narrowed. `just push` and the workflow both set it to the newest proved commit
+(scripts/proof.py), the workflow to the pull request's base for one, so both
+pick the same tiers.
 
 **The worker budget.** TIERS_MAX_WORKERS caps every tier's workers, "auto"
 included, for a caller that runs several test suites at once (fleet,
@@ -128,15 +135,29 @@ def settings() -> dict[str, Any]:
     return table
 
 
-def push_tiers() -> list[str]:
-    """The tiers the push and pull-request run executes, in ladder order."""
-    value = settings().get("push", list(TIERS))
+def named_tiers(key: str, default: list[str]) -> list[str]:
+    """The tiers [tool.tiers] lists under key, checked, in ladder order."""
+    value = settings().get(key, default)
     if not isinstance(value, list) or not all(isinstance(tier, str) for tier in value):
-        fail(f"push must be a list of tier names out of {', '.join(TIERS)}")
+        fail(f"{key} must be a list of tier names out of {', '.join(TIERS)}")
     unknown = sorted(set(value) - set(TIERS))
     if unknown:
-        fail(f"push names {', '.join(unknown)} -- the tiers are {', '.join(TIERS)}")
+        fail(f"{key} names {', '.join(unknown)} -- the tiers are {', '.join(TIERS)}")
     return [tier for tier in TIERS if tier in value]
+
+
+def push_tiers() -> list[str]:
+    """The tiers the push and pull-request run executes, in ladder order."""
+    return named_tiers("push", list(TIERS))
+
+
+def workstation_tiers() -> list[str]:
+    """The tiers no GitHub runner can run: only the mark of `just push` proves them."""
+    value = named_tiers("workstation", [])
+    both = [tier for tier in value if tier in push_tiers()]
+    if both:
+        fail(f"workstation names {', '.join(both)}, which push runs on GitHub -- one or the other")
+    return value
 
 
 def tier_settings(tier: str) -> dict[str, Any]:
@@ -356,8 +377,8 @@ def run_narrowed(tiers: list[str], targets: list[str]) -> None:
 
 def rest_tiers() -> list[str]:
     """The tiers the push run leaves to the full job, in ladder order."""
-    push = push_tiers()
-    return [tier for tier in TIERS if tier not in push]
+    taken = push_tiers() + workstation_tiers()
+    return [tier for tier in TIERS if tier not in taken]
 
 
 def path_table() -> dict[str, list[str]] | None:
