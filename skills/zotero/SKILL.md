@@ -55,7 +55,7 @@ key), `get_notes`, `get_annotations`, `find_by_citation_key`, `export_bibtex`,
 pyzotero search -q "Windlast" --json            # metadata; add --fulltext for PDF text
 pyzotero item GTTRPV4J --json
 pyzotero children GTTRPV4J --json               # attachment keys, file paths
-pyzotero fulltext 35R352FL                      # an ATTACHMENT key
+pyzotero fulltext 3F6NHR22                      # an ATTACHMENT key
 ```
 
 - Full text can exceed 100 000 characters: pipe it through `head` or `grep`,
