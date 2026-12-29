@@ -16,6 +16,7 @@ PREREQUISITES: list[tuple[str, str, str]] = [
     ("git", "Git", "https://git-scm.com/downloads"),
     ("just", "just", "https://just.systems/man/en/installation.html"),
     ("uv", "uv", "https://docs.astral.sh/uv/getting-started/installation/"),
+    ("gitleaks", "gitleaks", "https://github.com/gitleaks/gitleaks#installing"),
 ]
 
 # The Rust and web toolchains, only where the repository carries that stack
@@ -48,6 +49,12 @@ INSTALL_HINTS: dict[str, dict[str, str]] = {
         "Linux": "curl -LsSf https://astral.sh/uv/install.sh | sh",
         "Windows": 'powershell -c "irm https://astral.sh/uv/install.ps1 | iex"',
         "macOS": "brew install uv",
+    },
+    # The gate's "Secrets" stage shells out to it.
+    "gitleaks": {
+        "Linux": "brew install gitleaks",
+        "Windows": "winget install Gitleaks.Gitleaks",
+        "macOS": "brew install gitleaks",
     },
     "cargo": {
         "Linux": "brew install rustup   (keg-only: link it or put its bin on PATH; Homebrew's rust ignores rust-toolchain.toml)",

@@ -114,6 +114,19 @@ fix:
     @if just --show fix-local >/dev/null 2>&1; then just fix-local; fi
     @uv run python scripts/fix.py
 
+# === Security ===
+
+# Not part of `check`: an advisory appears on a day of its own, and a hook must
+# not fail for what the commit did not cause. The workflow audit.yml runs this
+# weekly in a public repository. Keys and tokens are the gate's "Secrets" stage.
+# --no-project: reading lockfiles needs no venv, and a sync would build every
+# crate first; python-dotenv is what scripts/common.py may import.
+
+# Ask whether a locked dependency has a known vulnerability (Python, Rust, web; needs the network)
+[group('release')]
+audit:
+    @uv run --quiet --no-project --with python-dotenv python scripts/audit.py
+
 # === Testing ===
 # scripts/tiers.py builds each tier's pytest command line: workers, xdist
 # distribution and timeout from [tool.tiers.<tier>] in pyproject.toml (one
