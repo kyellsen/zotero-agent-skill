@@ -1,0 +1,42 @@
+name: Audit
+
+# Known vulnerabilities in the locked dependencies (`just audit`), once a week:
+# an advisory appears without a commit, so no push would ever look for it. A
+# red run here belongs to nobody's change and blocks none; ci.yml is separate.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    # Public repositories only. In a private one every run is paid from the
+    # account's included minutes; there Dependabot's alerts, which use none,
+    # watch the same lockfiles. A skipped job costs nothing.
+    if: github.repository_visibility == 'public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: "1.59.0"
+
+      - name: Known vulnerabilities (just audit)
+        run: just audit

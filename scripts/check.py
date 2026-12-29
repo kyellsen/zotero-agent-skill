@@ -13,11 +13,13 @@ only this project has to check lives in scripts/project_checks.py beside it,
 which the template renders once and never touches again -- see the hook below.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import replace
 from glob import translate
@@ -446,6 +448,75 @@ def check_mail_addresses() -> None:
     sys.exit(1)
 
 
+# The rules the Secrets stage scans with: gitleaks' own, less the one that
+# takes any long value beside the word "key" or "token" for a secret. Over the
+# house's repositories (2026-12-29) that rule reported 299 lines, and none of
+# the 75 read one by one was a secret: citation keys, checksums, test values.
+# What stays knows a provider's format (GitHub, AWS, a private key ...) and
+# reported nothing there; the price is that a password in a plain variable
+# passes. A .gitleaks.toml in the repository replaces this.
+SECRETS_CONFIG = """
+[extend]
+useDefault = true
+disabledRules = ["generic-api-key"]
+"""
+
+
+def check_secrets() -> None:
+    """Fail on a key or token in a file a commit could carry (gitleaks).
+
+    gitleaks reads a directory whole, .venv, node_modules and the .env that is
+    meant to hold keys included, and takes no list of files. So the files git
+    tracks or would add are copied to a scratch directory and it reads that.
+    A finding is printed without its value: the transcript is a file too.
+
+    gitleaks is a standalone binary, not a uv dependency, so a missing one is
+    an environment problem and says so, as with typstyle.
+    """
+    if shutil.which("gitleaks") is None:
+        print("gitleaks not on PATH -- cannot look for keys and tokens")
+        print("  install: brew install gitleaks")
+        print("  in a hook: PATH=$PATH:/home/linuxbrew/.linuxbrew/bin")
+        sys.exit(1)
+
+    env = dict(os.environ)
+    if not (PROJECT_ROOT / ".gitleaks.toml").is_file():
+        env["GITLEAKS_CONFIG_TOML"] = SECRETS_CONFIG
+    with tempfile.TemporaryDirectory(prefix="gate-secrets-") as scratch:
+        for rel in _mail_files():
+            source = PROJECT_ROOT / rel
+            # A link's target is a file of its own, or none of this repository.
+            if source.is_symlink() or not source.is_file():
+                continue
+            if source.stat().st_size > MAIL_MAX_BYTES:
+                continue
+            target = Path(scratch) / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        report = Path(scratch).with_suffix(".json")
+        command = ["gitleaks", "dir", ".", "--no-banner", "--redact", "--log-level=error"]
+        command += ["--report-format=json", f"--report-path={report}"]
+        try:
+            result = subprocess.run(
+                command,
+                cwd=scratch,
+                env=env,
+            )
+            findings = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else []
+        finally:
+            report.unlink(missing_ok=True)
+    if result.returncode == 0:
+        return
+    if findings:
+        print("keys or tokens in files a commit would carry:")
+        for finding in findings:
+            print(f"  {finding['File']}:{finding['StartLine']}: {finding['RuleID']}")
+        print("  fix: take the value out, and revoke it if it was ever committed or pushed.")
+        print("  A value that is no secret: the comment gitleaks:allow on its line, or a line")
+        print("  <file>:<rule>:<line> in .gitleaksignore, with the reason above it.")
+    sys.exit(1)
+
+
 def _adr_header(path: Path) -> str:
     """Return the quoted lines directly under an ADR's title: status, date, edges."""
     header: list[str] = []
@@ -751,6 +822,7 @@ def stages() -> list[Stage]:
         Stage("Copier Source", check_copier_source, "repo"),
         Stage("License File", check_license_file, "repo"),
         Stage("Mail Addresses", check_mail_addresses, "repo"),
+        Stage("Secrets", check_secrets, "repo"),
         *docs_stage,
         *project_stages,
         # Always run: the lock is part of every key, so this stage guards them.
